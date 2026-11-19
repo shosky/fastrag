@@ -62,6 +62,32 @@ class DocxHeadingInferenceTest {
     }
 
     @Test
+    void 中文样式名标题被识别且抑制视觉误报() throws Exception {
+        try (XWPFDocument doc = new XWPFDocument()) {
+            // WPS/中文文档样式名「标题 1/标题 2」（不含 heading 字样）
+            XWPFParagraph h1 = doc.createParagraph();
+            h1.setStyle("标题 1");
+            h1.createRun().setText("第一部分：概述");
+            XWPFParagraph h2 = doc.createParagraph();
+            h2.setStyle("标题 2");
+            h2.createRun().setText("一、背景");
+            // 加粗标签（正式标题已存在）→ 视觉推断被抑制 → 不误报
+            para(doc, "特点：轻定制延伸服务", true);
+            para(doc, "正文内容。", false);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            doc.write(bos);
+            ParseResult r = parser.parse(new ByteArrayInputStream(bos.toByteArray()), "docx", null);
+            List<DocNode> headings = r.getNodes().stream()
+                    .filter(n -> n.getType() == NodeType.HEADING).toList();
+            assertEquals(2, headings.size(), "中文样式名标题识别 + 视觉推断抑制");
+            assertEquals("第一部分：概述", headings.get(0).getTitle());
+            assertEquals(1, headings.get(0).getLevel(), "标题 1 → H1");
+            assertEquals("一、背景", headings.get(1).getTitle());
+            assertEquals(2, headings.get(1).getLevel(), "标题 2 → H2");
+        }
+    }
+
+    @Test
     void 大纲级别标题被识别且抑制视觉误报() throws Exception {
         try (XWPFDocument doc = new XWPFDocument()) {
             // 大纲级别标题（无 heading 样式）：导航窗格同源

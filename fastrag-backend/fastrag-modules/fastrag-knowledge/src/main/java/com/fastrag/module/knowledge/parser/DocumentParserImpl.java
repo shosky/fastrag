@@ -939,7 +939,9 @@ public class DocumentParserImpl implements DocumentParser {
         String styleId = p.getStyleID();
         if (style == null && styleId == null) return null;
         String s = (style != null ? style : styleId).toLowerCase();
-        if (s.startsWith("heading") || s.contains("heading")) {
+        // WPS/中文文档标题样式名为「标题 1/标题 2」（不含 heading 字样），一并识别；
+        // 提取样式名数字作为层级（标题 2 → H2）
+        if (s.startsWith("heading") || s.contains("heading") || s.contains("标题")) {
             String text = p.getText().trim();
             return text.isEmpty() ? p.getText() : text;
         }
