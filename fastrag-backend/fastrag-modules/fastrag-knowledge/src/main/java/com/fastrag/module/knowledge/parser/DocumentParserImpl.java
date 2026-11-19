@@ -860,11 +860,12 @@ public class DocumentParserImpl implements DocumentParser {
                                               int[] skippedDecorative) {
         List<DocNode> nodes = new ArrayList<>();
         String currentTitle = null;
+        XWPFStyles styles = doc.getStyles();
         // 正式标题预检：文档存在样式标题或大纲级别标题时，视觉推断关闭（正式结构权威，避免加粗标签误报）
         boolean formalHeading = false;
         for (IBodyElement element : doc.getBodyElements()) {
             if (element instanceof XWPFParagraph pp
-                    && (docxHeadingTitle(pp) != null || docxOutlineLevel(pp) >= 0)) {
+                    && (docxStyleHeadingLevel(styles, pp) != null || docxOutlineLevel(pp) >= 0)) {
                 formalHeading = true;
                 break;
             }
@@ -873,15 +874,13 @@ public class DocumentParserImpl implements DocumentParser {
         for (IBodyElement element : doc.getBodyElements()) {
             if (element instanceof XWPFParagraph p) {
                 // 维护最近标题上下文（供图片分片使用）
-                String heading = docxHeadingTitle(p);
-                int outline = heading == null ? docxOutlineLevel(p) : -1;
-                if (heading != null) {
-                    currentTitle = heading;
-                } else if (outline >= 0) {
+                Integer headingLevel = docxStyleHeadingLevel(styles, p);
+                int outline = headingLevel == null ? docxOutlineLevel(p) : -1;
+                if (headingLevel != null || outline >= 0) {
                     currentTitle = p.getText().trim();
                 }
                 // 一个段落可能产出多个节点（标题+图片，或公式+图片等）
-                nodes.addAll(parseDocxParagraph(p, images, currentTitle, allowInfer, skippedDecorative));
+                nodes.addAll(parseDocxParagraph(p, images, currentTitle, allowInfer, skippedDecorative, styles));
             } else if (element instanceof XWPFTable t) {
                 nodes.add(parseDocxTable(t));
             }
@@ -931,21 +930,37 @@ public class DocumentParserImpl implements DocumentParser {
     }
 
     /**
-     * 判断 DOCX 段落是否为标题（Word 样式名含 heading），是则返回标题文本，否则返回 null。
-     * 供 parseDocxParagraph 产出 HEADING 节点、parseDocxStructured 维护上下文共用。
+     * 标题层级解析（经样式表）：p.getStyle() 返回的是 styleId（本文档实测为 "2"/"4" 这类数字），
+     * 直接拿 ID 做 contains("heading") 判断永远匹配不上——必须经 XWPFStyles 解析出样式名/样式定义。
+     * 判定：样式名含 heading/标题（层级取样式名数字或样式大纲级别），或样式定义自带 outlineLvl。
+     * styles 不可用时回退：ID 自身含 heading/标题（兼容测试直构与 ID 即名称的文档）。
+     * 返回标题层级（1-6），非标题返回 null。
      */
-    private String docxHeadingTitle(XWPFParagraph p) {
-        String style = p.getStyle();
-        String styleId = p.getStyleID();
-        if (style == null && styleId == null) return null;
-        String s = (style != null ? style : styleId).toLowerCase();
-        // WPS/中文文档标题样式名为「标题 1/标题 2」（不含 heading 字样），一并识别；
-        // 提取样式名数字作为层级（标题 2 → H2）
-        if (s.startsWith("heading") || s.contains("heading") || s.contains("标题")) {
-            String text = p.getText().trim();
-            return text.isEmpty() ? p.getText() : text;
+    private Integer docxStyleHeadingLevel(XWPFStyles styles, XWPFParagraph p) {
+        String sid = p.getStyle() != null ? p.getStyle() : p.getStyleID();
+        if (sid == null) return null;
+        String name = null;
+        Integer outlineFromStyle = null;
+        if (styles != null) {
+            try {
+                XWPFStyle st = styles.getStyle(sid);
+                if (st != null) {
+                    name = st.getName();
+                    if (st.getCTStyle().getPPr() != null && st.getCTStyle().getPPr().getOutlineLvl() != null) {
+                        outlineFromStyle = st.getCTStyle().getPPr().getOutlineLvl().getVal().intValue() + 1;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Failed to resolve style '{}' from styles part: {}", sid, e.getMessage());
+            }
         }
-        return null;
+        boolean nameHit = name != null
+                && (name.toLowerCase().contains("heading") || name.contains("标题"));
+        boolean idHit = sid.toLowerCase().contains("heading") || sid.contains("标题");
+        if (!nameHit && !idHit && outlineFromStyle == null) return null;
+        if (outlineFromStyle != null) return Math.min(Math.max(outlineFromStyle, 1), 6);
+        if (nameHit) return extractDocxHeadingLevel(name);
+        return extractDocxHeadingLevel(sid);
     }
 
     /**
@@ -969,21 +984,20 @@ public class DocumentParserImpl implements DocumentParser {
      * @param skippedDecorative 装饰性图片过滤计数（与 parseDocx 共享，int[] 以便在循环中累加）
      */
     private List<DocNode> parseDocxParagraph(XWPFParagraph p, List<ParseResult.ParseImage> images,
-                                             String contextTitle, boolean allowInfer, int[] skippedDecorative) {
+                                             String contextTitle, boolean allowInfer, int[] skippedDecorative,
+                                             XWPFStyles styles) {
         List<DocNode> nodes = new ArrayList<>();
         String style = p.getStyle();
         String styleId = p.getStyleID();
         String text = p.getText().trim();
 
-        // 1. 标题检测（通过 Word 样式名）
-        String heading = docxHeadingTitle(p);
-        if (heading != null) {
-            String s = (p.getStyle() != null ? p.getStyle() : p.getStyleID()).toLowerCase();
-            int level = extractDocxHeadingLevel(s);
+        // 1. 标题检测（经样式表解析：styleId → 样式名 heading N/标题 N，或样式自带大纲级别）
+        Integer styleLevel = docxStyleHeadingLevel(styles, p);
+        if (styleLevel != null) {
             nodes.add(DocNode.builder()
                     .type(DocNode.NodeType.HEADING)
-                    .level(level)
-                    .title(heading)
+                    .level(styleLevel)
+                    .title(text)
                     .build());
             return nodes; // 标题段落只产出标题节点
         }
@@ -2925,7 +2939,7 @@ public class DocumentParserImpl implements DocumentParser {
     /**
      * 使用 LLM 增强文档解析结果。
      *
-     * 限制：仅对 <= 5000 字符的文本执行增强。大文本直接跳过，
+     * 限制：仅对 <= 100000 字符的文本执行增强。大文本直接跳过，
      * 因为"格式优化"对长文本收益有限，且 API 调用容易超时阻塞整个处理管线。
      */
     private String enhanceWithLlm(String text, String model, String apiUrl, String apiKey) {
@@ -2936,8 +2950,8 @@ public class DocumentParserImpl implements DocumentParser {
         if (text == null || text.isBlank()) return text;
 
         // 大文本跳过增强：超时风险高且收益有限
-        if (text.length() > 5000) {
-            log.info("[LLM-Enhance] Skipping LLM enhancement: text too long ({} chars > 5000), model={}",
+        if (text.length() > 100000) {
+            log.info("[LLM-Enhance] Skipping LLM enhancement: text too long ({} chars > 100000), model={}",
                     text.length(), model);
             return text;
         }
