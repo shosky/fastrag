@@ -55,13 +55,13 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
     /** 送审内容截断长度（省 token；beforeLine 引用超出截断范围会导致该批回退） */
     private static final int CONTENT_TRUNCATE = 800;
     /** 审查 prompt 版本（调整 prompt 时递增，明细表按版本追溯） */
-    private static final String PROMPT_VERSION = "v2";
+    private static final String PROMPT_VERSION = "v3";
     /** 自纠重试时回灌给模型的违规修正提示（%1=违规原因，%2/%3=本批编号区间） */
     private static final String CORRECTION_SUFFIX = """
 
             注意：你上一次的输出存在如下违规，必须修正：
             %1$s
-            请重新输出覆盖第 %2$d~%3$d 号分片的完整 JSON 调整方案，每个编号恰好出现一次，严格遵守 table/code 片只能 keep 的规则。""";
+            请重新输出覆盖第 %2$d~%3$d 号分片的完整 JSON 调整方案，每个编号恰好出现一次，严格遵守 code 片只能 keep 的规则。""";
 
     /**
      * 全局总开关（application.yml: fastrag.chunk.llm-review.enabled，默认 false）。
@@ -298,15 +298,15 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
             ChunkData c = chunks.get(i);
             String type = c.getChunkType() == null ? "text" : c.getChunkType();
             list.append(i).append(". [").append(type).append("]");
-            if ("table".equals(type) || "code".equals(type)) {
+            if ("code".equals(type)) {
                 list.append("（仅可 keep，禁止合并/拆分）");
                 protectedIndexes.add(i);
             }
             list.append(' ').append(truncate(c.getContent(), CONTENT_TRUNCATE).replace('\n', ' ')).append('\n');
         }
         String protectedNote = protectedIndexes.isEmpty()
-                ? "本批无 table/code 分片。"
-                : "本批中编号 " + protectedIndexes + " 为 table/code 分片，只能作为 keep 出现，出现在 merge/split 中即违规。";
+                ? "本批无 code 分片。"
+                : "本批中编号 " + protectedIndexes + " 为 code 分片，只能作为 keep 出现，出现在 merge/split 中即违规。";
         return """
                 你是知识库分片质量审核员。以下是同一篇文档按顺序切出的第 %d~%d 号分片（内容摘要）。
                 请审查分片边界是否合理，只允许调整边界，禁止改动、增删任何文字。
@@ -319,7 +319,7 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
                 规则：
                 1. merge 的分片编号必须连续（如 3,4,5），且合并后总长不得超过 %d 字符；
                 2. split 的 beforeLine 必须逐字引用该分片中某一行开头的一段原文，新片从该行开始；
-                3. type 为 table/code 的分片只能 keep，不得合并或拆分；%s
+                3. type 为 table 的分片可与相邻分片合并（表格内容原样保留、不可再拆分，合并后整片按纯文本处理）；type 为 code 的分片只能 keep；%s
                 4. 每个编号必须恰好出现一次（merge/split/keep 三选一），编号不重复、不遗漏；
                 5. 常见不合理：同一小节被切成多个碎片、一片混入明显不相关主题、切点切断句子论述、标题与正文分离。
                 分片列表：
@@ -359,7 +359,9 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
                             if (v < from || v >= to) return ParseOutcome.fail("merge index " + v + " out of range [" + from + "," + to + ")");
                             if (prev >= 0 && v != prev + 1) return ParseOutcome.fail("merge members not contiguous at " + v);
                             String type = chunks.get(v).getChunkType() == null ? "text" : chunks.get(v).getChunkType();
-                            if ("table".equals(type) || "code".equals(type)) return ParseOutcome.fail("merge contains non-mergeable " + type + " chunk " + v);
+                            // table 允许参与合并：说明文字+设备表格是文档常见连贯单元，内容守恒校验保证表格逐字保留；
+                            // code 禁止（拆分/合并语义不同）
+                            if ("code".equals(type)) return ParseOutcome.fail("merge contains non-mergeable code chunk " + v);
                             total += chunks.get(v).getContent() == null ? 0 : chunks.get(v).getContent().length();
                             members.add(v);
                             prev = v;
