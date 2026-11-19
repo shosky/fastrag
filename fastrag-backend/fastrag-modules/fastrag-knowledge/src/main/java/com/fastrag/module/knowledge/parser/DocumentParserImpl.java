@@ -860,15 +860,28 @@ public class DocumentParserImpl implements DocumentParser {
                                               int[] skippedDecorative) {
         List<DocNode> nodes = new ArrayList<>();
         String currentTitle = null;
+        // 正式标题预检：文档存在样式标题或大纲级别标题时，视觉推断关闭（正式结构权威，避免加粗标签误报）
+        boolean formalHeading = false;
+        for (IBodyElement element : doc.getBodyElements()) {
+            if (element instanceof XWPFParagraph pp
+                    && (docxHeadingTitle(pp) != null || docxOutlineLevel(pp) >= 0)) {
+                formalHeading = true;
+                break;
+            }
+        }
+        boolean allowInfer = docxInferHeading && !formalHeading;
         for (IBodyElement element : doc.getBodyElements()) {
             if (element instanceof XWPFParagraph p) {
                 // 维护最近标题上下文（供图片分片使用）
                 String heading = docxHeadingTitle(p);
+                int outline = heading == null ? docxOutlineLevel(p) : -1;
                 if (heading != null) {
                     currentTitle = heading;
+                } else if (outline >= 0) {
+                    currentTitle = p.getText().trim();
                 }
                 // 一个段落可能产出多个节点（标题+图片，或公式+图片等）
-                nodes.addAll(parseDocxParagraph(p, images, currentTitle, skippedDecorative));
+                nodes.addAll(parseDocxParagraph(p, images, currentTitle, allowInfer, skippedDecorative));
             } else if (element instanceof XWPFTable t) {
                 nodes.add(parseDocxTable(t));
             }
@@ -934,6 +947,18 @@ public class DocumentParserImpl implements DocumentParser {
     }
 
     /**
+     * 段落大纲级别（导航窗格同源）：w:outlineLvl 0-based，存在时返回 1-based 层级（1-6），否则 -1。
+     * 中文文档常见「段落设大纲级别但不套标题样式」，仅查样式名会漏掉这类标题。
+     */
+    private int docxOutlineLevel(XWPFParagraph p) {
+        if (p.getCTP().getPPr() != null && p.getCTP().getPPr().getOutlineLvl() != null) {
+            int lvl = p.getCTP().getPPr().getOutlineLvl().getVal().intValue() + 1;
+            return Math.min(Math.max(lvl, 1), 6);
+        }
+        return -1;
+    }
+
+    /**
      * 解析 DOCX 段落：检测标题、代码块、数学公式、内嵌图片、普通段落
      * 返回列表以支持一个段落产出多个节点（如多个图片）
      *
@@ -942,7 +967,7 @@ public class DocumentParserImpl implements DocumentParser {
      * @param skippedDecorative 装饰性图片过滤计数（与 parseDocx 共享，int[] 以便在循环中累加）
      */
     private List<DocNode> parseDocxParagraph(XWPFParagraph p, List<ParseResult.ParseImage> images,
-                                             String contextTitle, int[] skippedDecorative) {
+                                             String contextTitle, boolean allowInfer, int[] skippedDecorative) {
         List<DocNode> nodes = new ArrayList<>();
         String style = p.getStyle();
         String styleId = p.getStyleID();
@@ -960,6 +985,16 @@ public class DocumentParserImpl implements DocumentParser {
                     .build());
             return nodes; // 标题段落只产出标题节点
         }
+        // 1a. 大纲级别标题（导航窗格同源）：样式名无关，w:outlineLvl 0-based → H(level+1)
+        int outline = docxOutlineLevel(p);
+        if (outline >= 0) {
+            nodes.add(DocNode.builder()
+                    .type(DocNode.NodeType.HEADING)
+                    .level(outline)
+                    .title(text)
+                    .build());
+            return nodes;
+        }
         // TOC 目录样式跳过（style/styleId 已在方法开头声明）
         if (style != null || styleId != null) {
             String s = (style != null ? style : styleId).toLowerCase();
@@ -968,8 +1003,8 @@ public class DocumentParserImpl implements DocumentParser {
             }
         }
 
-        // 1b. 视觉标题推断：识别「手动加粗/强模式」章节标题，让结构感知切分拿到结构
-        if (docxInferHeading && !text.isEmpty()) {
+        // 1b. 视觉标题推断：识别「手动加粗/强模式」章节标题（仅当文档无正式标题时启用）
+        if (allowInfer && !text.isEmpty()) {
             Integer inferred = inferDocxHeadingLevel(p, text);
             if (inferred != null) {
                 nodes.add(DocNode.builder()

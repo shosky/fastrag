@@ -52,6 +52,8 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
     private static final int TIMEOUT_SECONDS = 90;
     /** merge 后允许的最大分片长度（字符） */
     private static final int MAX_MERGE_LENGTH = 2000;
+    /** merge 长度容差：模型无法精确数字符，超 MAX_MERGE_LENGTH 但在容差内放行（实测 2152/2000 的误判） */
+    private static final double MERGE_LENGTH_TOLERANCE = 1.15;
     /** 送审内容截断长度（省 token；beforeLine 引用超出截断范围会导致该批回退） */
     private static final int CONTENT_TRUNCATE = 800;
     /** 审查 prompt 版本（调整 prompt 时递增，明细表按版本追溯） */
@@ -366,7 +368,8 @@ public class ChunkReviewServiceImpl implements ChunkReviewService {
                             members.add(v);
                             prev = v;
                         }
-                        if (total > MAX_MERGE_LENGTH) return ParseOutcome.fail("merged length " + total + " > " + MAX_MERGE_LENGTH);
+                        int mergeLimit = (int) (MAX_MERGE_LENGTH * MERGE_LENGTH_TOLERANCE);
+                        if (total > mergeLimit) return ParseOutcome.fail("merged length " + total + " > " + mergeLimit + " (含 15% 容差)");
                         for (int v : members) mark(coverage, v, "merge", from, to);
                         out.add(new Adjustment("merge", members, null, null, reason));
                     }

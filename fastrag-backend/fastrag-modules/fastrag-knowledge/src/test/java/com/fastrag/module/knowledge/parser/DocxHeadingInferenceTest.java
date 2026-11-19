@@ -62,6 +62,27 @@ class DocxHeadingInferenceTest {
     }
 
     @Test
+    void 大纲级别标题被识别且抑制视觉误报() throws Exception {
+        try (XWPFDocument doc = new XWPFDocument()) {
+            // 大纲级别标题（无 heading 样式）：导航窗格同源
+            XWPFParagraph h = doc.createParagraph();
+            h.createRun().setText("第一部分：小微ICT标准化产品包介绍");
+            if (h.getCTP().getPPr() == null) h.getCTP().addNewPPr();
+            h.getCTP().getPPr().addNewOutlineLvl().setVal(java.math.BigInteger.ZERO);
+            // 加粗标签（无大纲级别）→ 文档存在正式标题时视觉推断被抑制 → 不误报
+            para(doc, "适用场景：1主1-4从及以下", true);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            doc.write(bos);
+            ParseResult r = parser.parse(new ByteArrayInputStream(bos.toByteArray()), "docx", null);
+            List<DocNode> headings = r.getNodes().stream()
+                    .filter(n -> n.getType() == NodeType.HEADING).toList();
+            assertEquals(1, headings.size(), "大纲级别标题识别 + 正式标题存在时抑制视觉推断");
+            assertEquals("第一部分：小微ICT标准化产品包介绍", headings.get(0).getTitle());
+            assertEquals(1, headings.get(0).getLevel());
+        }
+    }
+
+    @Test
     void 守卫_句末标点与伪正文不误判为标题() throws Exception {
         List<DocNode> paragraphs = parseDoc().getNodes().stream()
                 .filter(n -> n.getType() == NodeType.PARAGRAPH).toList();
