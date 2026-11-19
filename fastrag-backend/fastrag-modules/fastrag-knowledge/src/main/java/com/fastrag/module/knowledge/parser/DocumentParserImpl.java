@@ -46,6 +46,7 @@ import org.apache.poi.sl.usermodel.Shape;
 import org.apache.poi.sl.usermodel.ShapeContainer;
 import org.apache.poi.sl.usermodel.TextShape;
 import org.apache.poi.xwpf.usermodel.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
@@ -875,6 +876,47 @@ public class DocumentParserImpl implements DocumentParser {
         return nodes;
     }
 
+    /** docx 视觉标题推断开关：无 heading 样式时按排版特征识别「手动加粗/强模式」章节标题 */
+    @Value("${fastrag.parse.docx.infer-heading:true}")
+    private boolean docxInferHeading = true;
+
+    /** 强模式章节标题：第X部分：…（冒号必需，防止「第一部分主要讲了…」类正文误判） */
+    private static final Pattern PART_TITLE = Pattern.compile("^第[一二三四五六七八九十\\d]+部分[:：].*");
+    /** 中文序号短标题：一、二、…（≤40 字、无句末标点由全局守卫保证） */
+    private static final Pattern CN_ENUM_TITLE = Pattern.compile("^[一二三四五六七八九十]+、[^。！？]{0,40}$");
+
+    /**
+     * 视觉标题推断（无 heading 样式时）：中文业务文档普遍「手动加粗正文当标题」，不套 Word 样式——
+     * 不推断则结构感知切分拿不到任何结构，退化成按长度盲切。三条独立命中路径：
+     * A) 强文本模式：「第X部分：…」（level 1，冒号必需）；中文序号+顿号短标题（level 2）
+     * B) 加粗形态：全部文字 run 显式加粗 + ≤60 字 + 不以句末标点结尾（level 2）
+     * 全局守卫：≤60 字且不以 。！？.!? 结尾。命中返回推断层级，否则 null。
+     */
+    private Integer inferDocxHeadingLevel(XWPFParagraph p, String text) {
+        if (text.length() > 60 || endsWithSentencePunct(text)) return null;
+        if (PART_TITLE.matcher(text).matches()) return 1;
+        if (CN_ENUM_TITLE.matcher(text).matches()) return 2;
+        if (isAllRunsBold(p)) return 2;
+        return null;
+    }
+
+    /** 段落所有含文字的 run 均为显式加粗（样式级加粗不在识别范围，见方法注释局限） */
+    private boolean isAllRunsBold(XWPFParagraph p) {
+        boolean any = false;
+        for (XWPFRun r : p.getRuns()) {
+            String txt = r.getText(0);
+            if (txt == null || txt.isBlank()) continue;
+            any = true;
+            if (!r.isBold()) return false;
+        }
+        return any;
+    }
+
+    private boolean endsWithSentencePunct(String s) {
+        char c = s.charAt(s.length() - 1);
+        return c == '。' || c == '！' || c == '？' || c == '.' || c == '!' || c == '?';
+    }
+
     /**
      * 判断 DOCX 段落是否为标题（Word 样式名含 heading），是则返回标题文本，否则返回 null。
      * 供 parseDocxParagraph 产出 HEADING 节点、parseDocxStructured 维护上下文共用。
@@ -923,6 +965,19 @@ public class DocumentParserImpl implements DocumentParser {
             String s = (style != null ? style : styleId).toLowerCase();
             if (s.contains("toc") || s.contains("目录")) {
                 return nodes; // empty
+            }
+        }
+
+        // 1b. 视觉标题推断：识别「手动加粗/强模式」章节标题，让结构感知切分拿到结构
+        if (docxInferHeading && !text.isEmpty()) {
+            Integer inferred = inferDocxHeadingLevel(p, text);
+            if (inferred != null) {
+                nodes.add(DocNode.builder()
+                        .type(DocNode.NodeType.HEADING)
+                        .level(inferred)
+                        .title(text)
+                        .build());
+                return nodes; // 标题段落只产出标题节点（与样式标题一致）
             }
         }
 
