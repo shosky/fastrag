@@ -22,6 +22,7 @@ import com.fastrag.module.knowledge.model.FileProcessRequest;
 import com.fastrag.module.knowledge.model.ParseStrategyConfig;
 import com.fastrag.module.knowledge.model.QaGenerationConfig;
 import com.fastrag.module.knowledge.service.QaGenerationService;
+import com.fastrag.module.knowledge.parser.DocNode;
 import com.fastrag.module.knowledge.parser.DocumentParser;
 import com.fastrag.module.knowledge.parser.ImageFilter;
 import com.fastrag.module.knowledge.parser.MediaExtractor;
@@ -114,6 +115,7 @@ public class IngestionConsumer implements IngestionHandler {
     private final QaGenerationService qaGenerationService;
 
     private static final Set<String> AUDIO_EXTENSIONS = Set.of("mp3", "wav", "m4a", "aac", "ogg", "flac", "wma");
+    private static final String NL = "\n";
 
     @Override
     @RabbitListener(queues = "fastrag.ingestion.queue")
@@ -195,6 +197,31 @@ public class IngestionConsumer implements IngestionHandler {
             String strategy = config.getChunk().getStrategy(); // 默认 rule_fixed（向后兼容）
             log.info("File {} chunk strategy resolved: strategy={}, chunkLength={}, hasNodes={}, hasSegments={}",
                     fileId, strategy, config.getChunk().getChunkLength(), hasNodes, hasSegments);
+
+            // 打印文档 Markdown 结构（标题大纲）：结构感知切分的依据，切分结果异常时对照此处定位
+            if (hasNodes) {
+                StringBuilder outline = new StringBuilder();
+                int headingCount = 0;
+                for (DocNode node : parseResult.getNodes()) {
+                    if (node.getType() != DocNode.NodeType.HEADING) continue;
+                    if (headingCount >= 300) {
+                        outline.append("…（标题超过 300 个，截断）" + NL);
+                        break;
+                    }
+                    int level = node.getLevel() == null ? 1 : Math.max(1, Math.min(6, node.getLevel()));
+                    outline.append("#".repeat(level)).append(' ').append(node.getTitle()).append(NL);
+                    headingCount++;
+                }
+                if (headingCount > 0) {
+                    log.info("[MarkdownStructure] 文件 {} 标题结构（{} 个标题）：{}{}",
+                            fileId, headingCount, NL, outline);
+                } else {
+                    log.warn("[MarkdownStructure] 文件 {} 未识别到任何标题（未用标题样式且不满足视觉推断条件），"
+                            + "结构感知切分将退化为按长度盲切", fileId);
+                }
+            } else {
+                log.info("[MarkdownStructure] 文件 {} 解析无节点结构（纯文本/时间分段路径）", fileId);
+            }
             // 父分片聚合参数（仅 parent_child 策略 + 有 DocNode 结构时启用）
             int childChunkLength = -1;
             int maxParentLength = -1;
