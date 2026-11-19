@@ -1662,6 +1662,11 @@ public class ChunkingServiceImpl implements ChunkingService {
             }
             content.append(text);
             updatePage(nodePage);
+            // 行内插图之后的正文让分片回到 text 类型：imageKeys 已留档插图引用，
+            // 粘滞 image 会让评审的类型保护规则错杀正文拆分（table/code 保持粘滞，代表主导内容类型）
+            if ("image".equals(typeHint)) {
+                typeHint = "text";
+            }
             hasBodyContent = true;
         }
 
