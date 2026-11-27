@@ -37,7 +37,13 @@
           "string": "fastrag-onlyoffice-dev-secret-change-me"
         }
       },
-      "plugins": { "autostart": ["asc.{FB71C2D3-9A64-4F0E-B18E-C1A71097E201}"] },"request-filtering-agent": {
+      "plugins": {
+        "autostart": [
+          "asc.{FB71C2D3-9A64-4F0E-B18E-C1A71097E201}",
+          "asc.{C7E5A9D1-4B2F-4E38-9A61-0D5C8B7E4F12}"
+        ]
+      },
+      "request-filtering-agent": {
         "allowPrivateIPAddress": true,
         "allowIPAddressList": [
           "host.docker.internal",

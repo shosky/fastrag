@@ -231,6 +231,10 @@ services:
       # ⚠ 目录名含 -v3 是刻意的：旧路径的清单曾被浏览器以一年期缓存钉死（见 nginx 覆盖片段），
       #   改名可让所有客户端强制拉到新配置；插件「文件」本身已由下方 nginx 片段改为 no-cache
       - ./fastrag-frontend/public/onlyoffice-plugin/chunk-boundary-r2:/var/www/onlyoffice/documentserver/sdkjs-plugins/fastrag-chunk-boundary-v6
+      # FastRAG 插件（来源预览高亮桥，source-preview 链）：同 chunk-boundary 模式——
+      # 服务端 sdkjs-plugins 挂载 + local.json plugins.autostart 后台 autostart（无窗口常驻）。
+      # 宿主 OnlyOfficePreviewLite 下发锚集合，插件在编辑器内部搜索/着色并逐锚回报。
+      - ./fastrag-frontend/public/onlyoffice-plugin/preview-highlight:/var/www/onlyoffice/documentserver/sdkjs-plugins/fastrag-preview-highlight-v2
       # nginx 覆盖片段：插件资源 no-cache（文件名 ds-a-* 保证排序先于 ds-docservice 的 365d 缓存规则）
       - ./docker-data/onlyoffice/nginx/ds-a-fastrag-nocache.conf:/etc/nginx/includes/ds-a-fastrag-nocache.conf:ro
     # Windows / Mac Docker Desktop 自动支持 host.docker.internal；
