@@ -1,0 +1,16 @@
+{
+    "name": "PreviewHighlight",
+    "guid": "asc.{C7E5A9D1-4B2F-4E38-9A61-0D5C8B7E4F12}",
+    "version": "1.0.0",
+    "baseUrl": "",
+
+    "variations": [
+        {
+            "description": "FastRAG 来源预览高亮桥（后台）：接收宿主锚集合，编辑器内部搜索定位/着色并逐锚回报",
+            "url": "index.html",
+            "EditorsSupport": ["word", "cell", "slide"],
+            "isViewer": true,
+            "isVisual": false
+        }
+    ]
+}

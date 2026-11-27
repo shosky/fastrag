@@ -12,9 +12,11 @@ import { buildSessionMarkdown } from '@/utils/sessionMarkdown'
 import SessionListPanel from './components/SessionListPanel.vue'
 import ConversationChat from './components/ConversationChat.vue'
 import ChatComposer from './components/ChatComposer.vue'
+import SourcePreviewPanel from './components/source-preview/SourcePreviewPanel.vue'
 import type { ConversationSummary, ConversationChatMessage, ToolCallItem, PresetApp } from '@/types/conversation'
 import type { SourceItem } from '@/composables/useConversationStream'
 import type { WidgetActionPayload } from '@/types/widget'
+import type { SourceRef } from './components/source-preview/helpers'
 
 // ===========================================================================
 // 会话中心（/conversation）——页面骨架三栏 + 页面态编排
@@ -72,8 +74,34 @@ const chatRef = ref<InstanceType<typeof ConversationChat> | null>(null)
 const composerRef = ref<InstanceType<typeof ChatComposer> | null>(null)
 const panelOpen = ref(true)
 
-// ── 来源抽屉（引用角标点击打开；受控开关经 ConversationChat 透传至 SourcesBlock）──
-const sourcesDrawerVisible = ref(false)
+// ── 来源预览面板（PAGE-301：页面级单例，双栏大抽屉）──
+// panelVisible + panelSources 受控合取：面板只有一张，panelSources 定位到具体消息
+// 的来源集合（角标/「查看全部」列表态，「预览原文」行定位态，见 SourcesPanelPayload）。
+const sourcesPanelVisible = ref(false)
+const panelSources = ref<SourceRef[]>([])
+const panelVariant = ref<'stream' | 'history'>('stream')
+const panelFocusIndex = ref<number | null>(null)
+
+interface SourcesPanelPayload {
+  sources: SourceRef[]
+  variant: 'stream' | 'history'
+  focusIndex: number | null
+}
+
+function openSourcesPanel(payload: SourcesPanelPayload) {
+  panelSources.value = payload.sources
+  panelVariant.value = payload.variant
+  panelFocusIndex.value = payload.focusIndex
+  sourcesPanelVisible.value = true
+}
+
+/** TASK-304：预览失败/深加工出口——关闭面板并执行既有 jumpToChunk 路由 */
+function handleJumpToChunks(src: SourceRef) {
+  sourcesPanelVisible.value = false
+  if (!src.kbId || !src.fileId) return
+  const chunkId = `${src.fileId}_chunk_${src.chunkIndex ?? 0}`
+  router.push({ path: `/knowledge/${src.kbId}/chunks/${src.fileId}`, query: { chunkId } })
+}
 
 // ── Widget 交互窗口（STATE-209/210）：消息数组派生——卡片所在消息 = 最新一条助手消息 ──
 const latestAssistantIdx = computed(() => {
@@ -132,7 +160,7 @@ async function selectSession(session: ConversationSummary) {
   activeConversation.value = { ...session }
   editingMessageId.value = null
   messages.value = []
-  sourcesDrawerVisible.value = false
+  sourcesPanelVisible.value = false
   historyLoading.value = true
   try {
     const detail: any = await api.getConversation(session.id)
@@ -220,7 +248,7 @@ function createNewConversation() {
   activeConversation.value = null
   messages.value = []
   editingMessageId.value = null
-  sourcesDrawerVisible.value = false
+  sourcesPanelVisible.value = false
   nextTick(() => composerRef.value?.focus())
 }
 
@@ -674,11 +702,11 @@ onMounted(() => {
           :empty-title="emptyTitle"
           :empty-subtitle="emptySubtitle"
           :widget-interactive-of="widgetInteractiveOf"
-          v-model:sources-drawer-visible="sourcesDrawerVisible"
           @delete-message="handleDeleteMessage"
           @feedback-message="handleFeedbackMessage"
           @edit-message="handleEditMessage"
-          @open-sources="sourcesDrawerVisible = true"
+          @open-sources="openSourcesPanel"
+          @preview-source="openSourcesPanel"
           @widget-action="handleWidgetAction"
         />
 
@@ -700,6 +728,15 @@ onMounted(() => {
         />
       </div>
     </div>
+
+    <!-- 来源预览双栏面板（页面级单例；关闭销毁 OO 实例与监听由 destroy-on-close 承担） -->
+    <SourcePreviewPanel
+      v-model:visible="sourcesPanelVisible"
+      :sources="panelSources"
+      :variant="panelVariant"
+      :focus-index="panelFocusIndex"
+      @jump-to-chunks="handleJumpToChunks"
+    />
   </div>
 </template>
 

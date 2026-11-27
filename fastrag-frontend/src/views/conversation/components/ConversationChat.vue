@@ -2,7 +2,8 @@
 import { ref, nextTick } from 'vue'
 import { ChatLineRound } from '@element-plus/icons-vue'
 import MessageBubble from './MessageBubble.vue'
-import type { ConversationChatMessage } from '@/types/conversation'
+import type { ConversationChatMessage, MessageReference } from '@/types/conversation'
+import type { SourceItem } from '@/composables/useConversationStream'
 import type { WidgetActionPayload } from '@/types/widget'
 
 // ===========================================================================
@@ -11,6 +12,14 @@ import type { WidgetActionPayload } from '@/types/widget'
 // 智能滚动算法平移 runtime.vue:241-263（距底 <80px 才自动跟随，
 // 强制滚动用于切换会话/发送消息时重置跟随状态）。
 // ===========================================================================
+
+/** 来源预览面板打开载荷（页面级单例面板消费；sources 为消息自带数据零变换） */
+interface SourcesPanelPayload {
+  sources: (SourceItem | MessageReference)[]
+  variant: 'stream' | 'history'
+  /** 定位来源行序；null=列表态 */
+  focusIndex: number | null
+}
 
 const props = defineProps<{
   messages: ConversationChatMessage[]
@@ -22,8 +31,6 @@ const props = defineProps<{
   /** 空态文案（区分「新建未发首条」与「会话已清空」） */
   emptyTitle?: string
   emptySubtitle?: string
-  /** 来源抽屉受控开关（引用角标点击打开；透传 MessageBubble → SourcesBlock） */
-  sourcesDrawerVisible?: boolean
   /** Widget 卡片交互窗口判定函数（消息序派生，页面计算；缺省全部非交互） */
   widgetInteractiveOf?: (msg: ConversationChatMessage, idx: number) => boolean
 }>()
@@ -32,38 +39,37 @@ const emit = defineEmits<{
   (e: 'delete-message', message: ConversationChatMessage): void
   (e: 'feedback-message', message: ConversationChatMessage, type: string): void
   (e: 'edit-message', message: ConversationChatMessage): void
-  (e: 'open-sources'): void
-  (e: 'update:sourcesDrawerVisible', visible: boolean): void
+  /** 引用角标 / 「查看全部来源」：打开预览面板列表态（受控合取模式平移） */
+  (e: 'open-sources', payload: SourcesPanelPayload): void
+  /** 来源行「预览原文」：打开预览面板并定位该来源 */
+  (e: 'preview-source', payload: SourcesPanelPayload): void
   /** Widget 卡片 sys.submit 回传（页面组装 widgetAction 并经 composable 推进对话） */
   (e: 'widget-action', action: WidgetActionPayload): void
 }>()
 
 const messagesContainer = ref<HTMLElement | null>(null)
 
-// ── 来源抽屉受控（引用角标点击打开）──
-// 父级 sourcesDrawerVisible 是全局「有抽屉打开」信号；activeSourcesMsg 定位到具体
-// 消息，二者合取下传——否则所有气泡的 SourcesBlock 抽屉会同时打开。
+// ── 来源预览面板（页面级单例）激活消息定位 ──
+// 多气泡时面板在宿主页只有一张：activeSourcesMsg 定位到具体消息，
+// 页面展示该消息的 sources/references（角标与「查看全部」同链路）。
 const activeSourcesMsg = ref<ConversationChatMessage | null>(null)
 
-/** 未受控（父级未传）时返回 undefined 透传，SourcesBlock 走内部自管 */
-function drawerVisibleOf(msg: ConversationChatMessage): boolean | undefined {
-  if (props.sourcesDrawerVisible === undefined) return undefined
-  return props.sourcesDrawerVisible && activeSourcesMsg.value === msg
+function sourcesOf(msg: ConversationChatMessage): { sources: (SourceItem | MessageReference)[]; variant: 'stream' | 'history' } {
+  if (msg.sources?.length) return { sources: msg.sources, variant: 'stream' }
+  return { sources: msg.references || [], variant: 'history' }
 }
 
 function handleOpenSources(msg: ConversationChatMessage) {
   activeSourcesMsg.value = msg
-  emit('open-sources')
+  const { sources, variant } = sourcesOf(msg)
+  emit('open-sources', { sources, variant, focusIndex: null })
 }
 
-function handleDrawerVisible(msg: ConversationChatMessage, visible: boolean) {
-  // visible=true：块尾「查看全部来源」入口（受控态）；false：用户关闭
-  if (visible) {
-    activeSourcesMsg.value = msg
-  } else if (activeSourcesMsg.value === msg) {
-    activeSourcesMsg.value = null
-  }
-  emit('update:sourcesDrawerVisible', visible)
+function handlePreviewSource(msg: ConversationChatMessage, src: unknown) {
+  activeSourcesMsg.value = msg
+  const { sources, variant } = sourcesOf(msg)
+  const idx = sources.indexOf(src as SourceItem | MessageReference)
+  emit('preview-source', { sources, variant, focusIndex: idx >= 0 ? idx : null })
 }
 
 // ── 智能滚动跟随 ──
@@ -112,13 +118,12 @@ defineExpose({ scrollToBottom, forceScrollToBottom })
         <MessageBubble
           :message="msg"
           :disabled="isStreaming"
-          :drawer-visible="drawerVisibleOf(msg)"
           :widget-interactive="props.widgetInteractiveOf ? props.widgetInteractiveOf(msg, idx) : false"
           @delete="emit('delete-message', $event)"
           @feedback="(m, t) => emit('feedback-message', m, t)"
           @edit="emit('edit-message', $event)"
           @open-sources="handleOpenSources(msg)"
-          @update:drawer-visible="(v: boolean) => handleDrawerVisible(msg, v)"
+          @preview="(s) => handlePreviewSource(msg, s)"
           @widget-action="(a) => emit('widget-action', a)"
         />
       </template>

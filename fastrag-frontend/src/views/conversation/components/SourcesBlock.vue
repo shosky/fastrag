@@ -5,14 +5,15 @@ import type { SourceItem } from '@/composables/useConversationStream'
 import type { MessageReference } from '@/types/conversation'
 
 // ===========================================================================
-// 知识来源折叠块（双形态）+ 全部来源抽屉（app-chat-optimize Step 2）
+// 知识来源折叠块（双形态）——来源预览面板入口（source-preview 链改造）
 //
 // - 流内形态（variant='stream'）：SourceItem（含 content）——全文展开 + 切片图片预览
 // - 历史形态（variant='history'）：MessageReference（投影子集，无 content）——仅来源行 + 跳原文
-// - 分组：展开区按 fileName 分组展示；块尾「查看全部 N 条来源」→ 右抽屉全量列表
-//   （文件/得分/跳 chunks），流内与历史双形态同抽屉
-// - 抽屉开关受控（三批）：父级传 drawerVisible 时受控（引用角标点击开抽屉），
-//   未传时内部 drawerOpen 自管（块尾入口/历史直看不受影响）
+// - 分组：展开区按 fileName 分组展示；流内/历史双形态同按钮同行为（快照 #3）
+// - 预览入口（快照 #1/#2）：来源行「预览原文」与块尾「查看全部 N 条来源」均上抛事件，
+//   由宿主页打开双栏来源预览面板（SourcePreviewPanel，页面级单例）；旧 420px 独立
+//   抽屉已被面板收编删除，不再出现在本组件
+// - 既有「全文 / 原文（跳 chunks）」按钮行为保留不动（#1 回归）
 //
 // 分组交互平移 WeKnora docInfo.vue:14-53；跳转沿 jumpToChunk（runtime.vue:208-212）。
 // ===========================================================================
@@ -21,32 +22,21 @@ const props = withDefaults(defineProps<{
   sources: (SourceItem | MessageReference)[]
   /** stream=流内 SourceItem（含 content）；history=历史 references（无 content） */
   variant?: 'stream' | 'history'
-  /** 抽屉受控开关：传入即受控（角标点击开抽屉），关闭须经 update:drawerVisible 回写父级 */
-  drawerVisible?: boolean
 }>(), {
   variant: 'stream',
 })
 
 const emit = defineEmits<{
-  (e: 'update:drawerVisible', visible: boolean): void
+  /** 来源行「预览原文」：宿主页打开预览面板并定位该来源 */
+  (e: 'preview', src: SourceItem | MessageReference): void
+  /** 块尾「查看全部 N 条来源」：宿主页打开预览面板列表态 */
+  (e: 'open-all'): void
 }>()
 
 const router = useRouter()
 
 /** 本地 UI 状态：折叠块整体展开与否 */
 const open = ref(false)
-
-/** 本地 UI 状态：全部来源抽屉（非受控兜底；受控时经 drawerModel 透传） */
-const drawerOpen = ref(false)
-
-/** 抽屉开关：父级传了 drawerVisible 即受控，否则走本地状态 */
-const drawerModel = computed<boolean>({
-  get: () => (props.drawerVisible !== undefined ? props.drawerVisible : drawerOpen.value),
-  set: (v: boolean) => {
-    drawerOpen.value = v
-    if (props.drawerVisible !== undefined) emit('update:drawerVisible', v)
-  },
-})
 
 /** 本地 UI 状态：展开全文的条目（按对象引用，分组渲染不改变原对象） */
 const expandedItems = ref<Set<SourceItem | MessageReference>>(new Set())
@@ -84,10 +74,9 @@ function toggleExpand(src: SourceItem | MessageReference) {
   expandedItems.value = next
 }
 
-/** 跳转知识库分片页并定位到命中的分片（抽屉内跳转后收起抽屉，受控/非受控同路） */
+/** 跳转知识库分片页并定位到命中的分片（TASK-304 保留行为：分片页深加工与预览互补） */
 function jumpToChunk(src: SourceItem | MessageReference) {
   if (!src.kbId || !src.fileId) return
-  drawerModel.value = false
   const chunkId = `${src.fileId}_chunk_${src.chunkIndex ?? 0}`
   router.push({ path: `/knowledge/${src.kbId}/chunks/${src.fileId}`, query: { chunkId } })
 }
@@ -153,6 +142,13 @@ onMounted(() => {
                 {{ expandedItems.has(src) ? '收起' : '全文' }}
               </button>
               <button
+                class="source-btn source-btn-preview"
+                title="预览原文（双栏面板）"
+                @click="emit('preview', src)"
+              >
+                预览原文
+              </button>
+              <button
                 v-if="src.kbId && src.fileId"
                 class="source-btn"
                 title="查看原文切片"
@@ -184,38 +180,12 @@ onMounted(() => {
         </div>
       </div>
     </div>
-    <!-- 全部来源入口：右抽屉（流内/历史同抽屉） -->
+    <!-- 全部来源入口：双栏预览面板列表态（旧 420px 独立抽屉已收编删除） -->
     <div class="sources-footer">
-      <button class="sources-all-btn" @click="drawerModel = true">
+      <button class="sources-all-btn" @click="emit('open-all')">
         查看全部 {{ sources.length }} 条来源
       </button>
     </div>
-
-    <el-drawer v-model="drawerModel" :title="`全部来源（${sources.length}）`" direction="rtl" size="420px">
-      <div class="drawer-list">
-        <div v-for="(src, si) in sources" :key="si" class="drawer-item">
-          <div class="drawer-item-head">
-            <span class="source-name">{{ src.fileName || '未知文件' }}</span>
-            <span v-if="src.score !== undefined" class="source-score">{{ Math.round(src.score * 100) }}%</span>
-          </div>
-          <div class="drawer-item-meta">
-            <span v-if="src.chunkType" class="source-chunk-type">{{ src.chunkType }}</span>
-            <button
-              v-if="src.kbId && src.fileId"
-              class="source-btn"
-              title="跳转分片页定位"
-              @click="jumpToChunk(src)"
-            >
-              跳 chunks
-            </button>
-          </div>
-          <div
-            v-if="isStreamItem(src) && src.content"
-            class="source-content"
-          >{{ src.content }}</div>
-        </div>
-      </div>
-    </el-drawer>
   </div>
 </template>
 
@@ -286,41 +256,7 @@ $bg-hover: #f5f7f7;
   &:hover { background: $bg-hover; }
 }
 
-// ── 全部来源抽屉 ──
-.drawer-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.drawer-item {
-  background: $bg-hover;
-  border: 1px solid $border;
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-.drawer-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.drawer-item-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 4px;
-}
-.source-chunk-type {
-  font-size: 11px;
-  color: $text-muted;
-}
-.drawer-item .source-content {
-  margin-top: 6px;
-  max-height: 120px;
-  overflow-y: auto;
-}
-
+// ── 来源行 ──
 .source-item {
   background: $bg-card;
   border: 1px solid $border-light;

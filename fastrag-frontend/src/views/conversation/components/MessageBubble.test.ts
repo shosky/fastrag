@@ -77,4 +77,30 @@ describe('MessageBubble（组件级）', () => {
     await ref.trigger('click')
     expect(wrapper.emitted('open-sources')).toHaveLength(1)
   })
+
+  // ── source-preview 链（第 23 项特性）：来源行「预览原文」事件透传 ──
+  it('SourcesBlock preview 事件透传（预览原文入口，宿主页开双栏面板）', async () => {
+    const src = { fileName: '手册.pdf', kbId: 'k1', fileId: 'f1', chunkIndex: 0 }
+    const wrapper = mount(MessageBubble, {
+      props: { message: { role: 'assistant', content: '带来源', sources: [src] } as ConversationChatMessage },
+      global: {
+        stubs: {
+          ...stubs,
+          // 可发射 preview 的 SourcesBlock 桩（真组件已在 SourcesBlock.test 直测）
+          SourcesBlock: {
+            name: 'SourcesBlockPreviewStub',
+            emits: ['preview', 'open-all'],
+            template: '<button class="sb-preview-btn" />',
+          },
+        },
+        components: { ElIcon, ChatLineRound },
+      },
+    })
+    wrapper.findComponent({ name: 'SourcesBlockPreviewStub' }).vm.$emit('preview', src)
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.emitted('preview')).toHaveLength(1)
+    expect((wrapper.emitted('preview')![0] as unknown[])[0]).toBe(src)
+    wrapper.unmount()
+  })
 })

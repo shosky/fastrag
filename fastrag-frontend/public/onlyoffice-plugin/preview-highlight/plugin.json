@@ -1,0 +1,15 @@
+{
+  "name": "PreviewHighlight",
+  "guid": "asc.{C7E5A9D1-4B2F-4E38-9A61-0D5C8B7E4F12}",
+  "version": "1.0.0",
+  "minServerVersion": "7.4",
+  "variations": [
+    {
+      "EditorsSupport": ["word", "cell", "slide"],
+      "isViewer": true,
+      "isVisual": false,
+      "initDataType": "none",
+      "url": "index.html"
+    }
+  ]
+}

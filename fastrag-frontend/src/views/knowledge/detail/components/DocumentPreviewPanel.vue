@@ -1,14 +1,28 @@
 <script setup lang="ts">
+import { ref, computed, watch, nextTick } from 'vue'
 import type { KnowledgeFile } from '@/types/knowledge'
 import { formatFileSize } from '@/types/knowledge'
 import { getChunks } from '@/api'
 import { Document, Download, Close, CopyDocument, FullScreen } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
-const props = defineProps<{
+// --- View mode ---
+type ViewMode = 'markdown' | 'chunks'
+
+const props = withDefaults(defineProps<{
   file: KnowledgeFile | null
   kbId?: string
-}>()
+  /** 初始视图（来源预览面板嵌入时用 chunks 视图定位命中分片，#8） */
+  initialView?: ViewMode
+  /** 命中分片定位索引：chunks 视图高亮 + scrollIntoView（source-preview 链） */
+  focusChunkIndex?: number | null
+  /** 嵌入模式：隐藏下载/关闭/全屏按钮（容器已提供抽屉级关闭与下载出口） */
+  embedded?: boolean
+}>(), {
+  initialView: 'markdown',
+  focusChunkIndex: null,
+  embedded: false,
+})
 
 const emit = defineEmits<{
   (e: 'close'): void
@@ -16,8 +30,7 @@ const emit = defineEmits<{
 }>()
 
 // --- View mode ---
-type ViewMode = 'markdown' | 'chunks'
-const activeView = ref<ViewMode>('markdown')
+const activeView = ref<ViewMode>(props.initialView)
 
 // --- Document content ---
 const markdownContent = ref('')
@@ -91,8 +104,24 @@ async function loadDocumentContent() {
     console.error('Failed to load document content:', e)
   } finally {
     loading.value = false
+    scrollToFocusChunk()
   }
 }
+
+// --- 命中分片定位（chunks 视图，source-preview 链）---
+async function scrollToFocusChunk() {
+  if (props.focusChunkIndex == null) return
+  await nextTick()
+  const el = document.querySelector(
+    `.document-preview-panel__chunk[data-chunk-index="${props.focusChunkIndex}"]`,
+  )
+  el?.scrollIntoView({ block: 'start', behavior: 'auto' })
+}
+
+watch(
+  () => props.focusChunkIndex,
+  () => scrollToFocusChunk(),
+)
 
 // --- Watch for file changes ---
 watch(
@@ -171,6 +200,7 @@ const fileTypeIcon = computed(() => {
         </el-radio-group>
 
         <el-button
+          v-if="!embedded"
           :icon="CopyDocument"
           circle
           @click="handleCopyContent"
@@ -178,6 +208,7 @@ const fileTypeIcon = computed(() => {
         />
 
         <el-button
+          v-if="!embedded"
           :icon="Download"
           circle
           @click="handleDownload"
@@ -185,6 +216,7 @@ const fileTypeIcon = computed(() => {
         />
 
         <el-button
+          v-if="!embedded"
           :icon="FullScreen"
           circle
           @click="toggleFullscreen"
@@ -193,6 +225,7 @@ const fileTypeIcon = computed(() => {
         />
 
         <el-button
+          v-if="!embedded"
           :icon="Close"
           circle
           @click="handleClose"
@@ -224,6 +257,8 @@ const fileTypeIcon = computed(() => {
           v-for="chunk in chunksContent"
           :key="chunk.index"
           class="document-preview-panel__chunk"
+          :class="{ 'is-focus': focusChunkIndex === chunk.index }"
+          :data-chunk-index="chunk.index"
         >
           <div class="document-preview-panel__chunk-header">
             <span class="document-preview-panel__chunk-index">Chunk #{{ chunk.index + 1 }}</span>
@@ -460,6 +495,13 @@ export default {
     border-radius: $radius-base;
     overflow: hidden;
     box-shadow: $shadow-sm;
+    border: 1px solid transparent;
+
+    // 命中分片高亮（source-preview 链锚定定位）
+    &.is-focus {
+      border-color: $color-primary;
+      box-shadow: 0 0 0 2px rgba($color-primary, 0.18);
+    }
   }
 
   &__chunk-header {

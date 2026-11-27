@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8" /><title>PreviewHighlight</title></head>
+<body>
+<!-- 后台型插件：无 UI。本页面仅作为 script 载体由 OO 加载 -->
+<script src="v1/plugins.js"></script>
+  <script>
+    // 引导竞态免疫（顺序关键）：harness 会无条件 b.Asc.plugin={} 清空先前定义，
+    // 编辑器 init 消息又可能插在任意两个 script 的解析间隙派发——
+    // 因此 init 定义必须位于「harness 之后、plugin.js 之前」：清空发生后再补，任何间隙都免疫。
+    window.Asc = window.Asc || {};
+    window.Asc.plugin = window.Asc.plugin || {};
+    if (!window.Asc.plugin.init) { window.Asc.plugin.init = function () {} }
+  </script>
+  <script src="plugin.js"></script>
+</body>
+</html>

@@ -69,6 +69,13 @@ export interface OnlyOfficeEditorConfigResponse {
   token: string
   width?: string | number
   height?: string | number
+  /**
+   * DocsAPI 顶层事件表。
+   * ⚠ api.js 只从 config.events 读取并分发（onRequestHistory 探测、_onMessage 的
+   * events[msg.event] 派发都在顶层）——挂在 editorConfig.events 下的回调永远不会被
+   * 调用（DS 8.3.3 api.js 源码级确认 + 2026-11-24 来源预览遮罩卡死诊断实证）。
+   */
+  events?: OnlyOfficeEvents
 }
 
 /**

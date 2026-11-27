@@ -19,8 +19,6 @@ import type { WidgetActionPayload } from '@/types/widget'
 const props = defineProps<{
   message: ConversationChatMessage
   disabled?: boolean
-  /** 来源抽屉受控开关（未传时 SourcesBlock 内部自管） */
-  drawerVisible?: boolean
   /** Widget 卡片交互窗口（消息序派生：本消息=最新一条助手消息为 true；透传 ToolCallRenderer） */
   widgetInteractive?: boolean
 }>()
@@ -30,7 +28,8 @@ const emit = defineEmits<{
   (e: 'feedback', message: ConversationChatMessage, type: string): void
   (e: 'edit', message: ConversationChatMessage): void
   (e: 'open-sources'): void
-  (e: 'update:drawerVisible', visible: boolean): void
+  /** 来源行「预览原文」透传（宿主页打开预览面板并定位该来源） */
+  (e: 'preview', src: unknown): void
   /** Widget 卡片 sys.submit 回传（payload 由 WidgetCardRenderer 组装，页面转发 sendMessage） */
   (e: 'widget-action', action: WidgetActionPayload): void
 }>()
@@ -104,15 +103,15 @@ async function downloadMessageDocx() {
         v-if="isAssistant && message.sources?.length"
         :sources="message.sources"
         variant="stream"
-        :drawer-visible="drawerVisible"
-        @update:drawer-visible="emit('update:drawerVisible', $event)"
+        @preview="(s) => emit('preview', s)"
+        @open-all="emit('open-sources')"
       />
       <SourcesBlock
         v-else-if="isAssistant && message.references?.length"
         :sources="message.references"
         variant="history"
-        :drawer-visible="drawerVisible"
-        @update:drawer-visible="emit('update:drawerVisible', $event)"
+        @preview="(s) => emit('preview', s)"
+        @open-all="emit('open-sources')"
       />
       <!-- 检索空态提示：未选知识库 / 零命中（透明化"为什么没有来源"） -->
       <div v-if="isAssistant && message.retrievalHint" class="msg-hint">ℹ {{ message.retrievalHint }}</div>
