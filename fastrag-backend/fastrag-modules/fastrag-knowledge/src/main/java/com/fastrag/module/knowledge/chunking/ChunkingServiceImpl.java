@@ -788,7 +788,9 @@ public class ChunkingServiceImpl implements ChunkingService {
 
         boolean headingEnabled = titlePrefix || headingPath;
         int chunkIndex = 0;
-        int currentPage = 1;
+        // 无页概念格式（md/txt/html/csv，kb-core REQ-B05）页码恒空：仅 PAGE_BREAK 标记命中时才有页码，
+        // 未命中任何标记前为 null（历史行为是恒 1，违反 REQ-B05「无页概念格式 pageNumber 保持为空」）
+        Integer currentPage = null;
         List<String> headingStack = new ArrayList<>();
         String currentTitle = null;
         List<String> pendingHeadings = new ArrayList<>();  // 挂起的纯标题行（等待正文到来时合并）
@@ -1035,7 +1037,7 @@ public class ChunkingServiceImpl implements ChunkingService {
      * @param contentHeadStartIdx content 中已包含标题行的最深 stack 下标，
      *                            之前的祖先（下标 < 该值）以前缀注入；MAX_VALUE 表示 content 无标题行
      */
-    private ChunkData buildChunkWithHeading(int index, String content, int pageNumber,
+    private ChunkData buildChunkWithHeading(int index, String content, Integer pageNumber,
                                              List<String> imageKeys,
                                              boolean titlePrefix, boolean headingPath,
                                              String title, List<String> headingStack,
@@ -1050,7 +1052,7 @@ public class ChunkingServiceImpl implements ChunkingService {
                 .index(index)
                 .content(fullContent)
                 .pageNumber(pageNumber)
-                .pageRange(String.valueOf(pageNumber));
+                .pageRange(pageNumber != null ? String.valueOf(pageNumber) : null);
         if (!imageKeys.isEmpty()) {
             builder.imageKeys(imageKeys);
         }
@@ -1080,13 +1082,13 @@ public class ChunkingServiceImpl implements ChunkingService {
         return result;
     }
 
-    private ChunkData buildChunk(int index, String content, int pageNumber, List<String> imageKeys) {
+    private ChunkData buildChunk(int index, String content, Integer pageNumber, List<String> imageKeys) {
         ChunkData.ChunkDataBuilder builder = ChunkData.builder()
                 .id("chunk_" + index)
                 .index(index)
                 .content(content)
                 .pageNumber(pageNumber)
-                .pageRange(String.valueOf(pageNumber));
+                .pageRange(pageNumber != null ? String.valueOf(pageNumber) : null);
         if (!imageKeys.isEmpty()) {
             builder.imageKeys(imageKeys);
         }

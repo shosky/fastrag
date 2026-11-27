@@ -4,7 +4,7 @@ summary: 跨模块契约聚合视图——手写 Modules 分解图（design 拥�
 type: contract
 id: DOC-CONTRACT
 status: active
-updated: 2026-11-17
+updated: 2026-11-19
 ---
 
 # Contract Overview
@@ -31,6 +31,10 @@ updated: 2026-11-17
 **parse-strategy** — 策略配置面唯一权威：CRUD 与绑定-重切一致性守卫、三层配置合并（IF-006~008），Excel 按行切片在解析期装配为多 TABLE 节点、复用原子分片路径并豁免溢出二次拆分（ADR-0012-EXCEL-ROW-SLICE-AT-PARSE） → modules/parse-strategy.md
 
 **chunk-management** — 分片全生命周期唯一权威：五族算法与分发（IF-009，隐藏标题栈/围栏状态机/动态阈值/降级回退）、落库向量化定音锤（IF-010，隐藏分批重试/父子装配触发/Milvus 批写/错位防护）、手工分片三库连锁（IF-011，隐藏级联/索引位移/向量重建/图谱回收），重切编排为 ADR-0001 执行面（编排体收拢为深化候选） → modules/chunk-management.md
+
+**source-preview** — 来源预览后端面：分片页码富化（IF-012，docx 经 Document Server 转换借页/失败留空降级/恒不抛出，pptx 走幻灯片序号解析缝），锚定查询与预览签发复用 chunk-management/onlyoffice-editing 既有契约零新面（ADR-0013-DOCX-CONVERSION-PAGE-BORROWING） → modules/source-preview.md
+
+**source-preview-frontend** — 来源预览面板前端域：双栏抽屉容器 SourcePreviewPanel（锚定拉取聚合/预览路由/降级状态机）与 OO 只读嵌入 OnlyOfficePreviewLite（view 强制覆盖 + preview-highlight 插件下行高亮，通道 spike 实证裁决） → modules/source-preview-frontend.md
 
 ## IF-001 — ConversationTraceRecorder {#if-001}
 
@@ -245,5 +249,27 @@ public interface ChunkService {
     ChunkDto update(String kbId, String id, Map<String, Object> fields);   // 部分编辑（内容变更→重嵌入+父分片刷新+图谱重建）
     void delete(String kbId, String id);
     void batchDelete(String kbId, List<String> ids);
+}
+```
+
+## IF-012 — PageAnchorEnricher {#if-012}
+
+**Definition:** [`modules/source-preview.md#if-012`](modules/source-preview.md#if-012)
+
+**Purpose:** 管线只见「原文件字节 + 分片文本进，分片→页码映射出」——OO 转换调用、逐页文本提取、内容→页模糊映射、超时降级全部隐藏（REQ-B02/B03）。纯函数：不就地改分片，映射结果的落库应用归既有分片消费流程。
+
+**Signature:**
+```java
+// com.fastrag.module.knowledge.parser
+public interface PageAnchorEnricher {
+    /**
+     * 计算分片文本→页码映射（docx 转换借页，1-based 页码）。
+     * 恒不抛出：任何失败（转换失败/超时/不可达/无映射）按降级语义返回空映射/缺项，
+     * 摄入主流程无感。幂等：同一输入重复调用产出相同映射。
+     * @param originalBytes  原始 docx 字节（MinIO 原件）
+     * @param chunkContents  分片文本列表（下标即 chunkIndex，升序）
+     * @return chunkIndex → 页锚；无页码映射的条目缺项（调用方落库时留空）
+     */
+    Map<Integer, PageAnchor> computePageAnchors(byte[] originalBytes, List<String> chunkContents);
 }
 ```

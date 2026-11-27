@@ -26,7 +26,10 @@ import com.fastrag.module.knowledge.parser.DocNode;
 import com.fastrag.module.knowledge.parser.DocumentParser;
 import com.fastrag.module.knowledge.parser.ImageFilter;
 import com.fastrag.module.knowledge.parser.MediaExtractor;
+import com.fastrag.module.knowledge.parser.PageAnchor;
+import com.fastrag.module.knowledge.parser.PageAnchorEnricher;
 import com.fastrag.module.knowledge.parser.ParseOptions;
+import com.fastrag.module.knowledge.service.OnlyOfficeService;
 import com.fastrag.module.knowledge.parser.ParseResult;
 import com.fastrag.module.knowledge.storage.StorageService;
 import com.fastrag.module.knowledge.service.MarkdownService;
@@ -113,6 +116,9 @@ public class IngestionConsumer implements IngestionHandler {
     private final ObjectProvider<MessagePublisher> messagePublisherProvider;
     private final MarkdownService markdownService;
     private final QaGenerationService qaGenerationService;
+    /** 惰性解析（ObjectProvider 打断 messagePublisher→consumer→onlyOffice→fileService 环，同 MessageProvider 惯例） */
+    private final ObjectProvider<OnlyOfficeService> onlyOfficeServiceProvider;
+    private final PageAnchorEnricher pageAnchorEnricher;
 
     private static final Set<String> AUDIO_EXTENSIONS = Set.of("mp3", "wav", "m4a", "aac", "ogg", "flac", "wma");
     private static final String NL = "\n";
@@ -471,11 +477,16 @@ public class IngestionConsumer implements IngestionHandler {
                         String chunkContent = (context != null && !context.isBlank())
                                 ? "【" + context + "】\n" + ocrText
                                 : ocrText;
-                        int imgPage = img.getPageNumber() != null ? img.getPageNumber() : 1;
+                        // 页码仅在解析期已知时写入：流式文档（DOCX）无页概念，保持 null 走「无页码图片」
+                        // 归并分支。不得默认 1——占位值会被下游页级定位（来源预览 goToPage）当真，
+                        // 把图片分片错带到第 1 页（2026-11-27 诊断）
+                        Integer imgPage = img.getPageNumber();
                         ChunkData.ChunkDataBuilder chunkBuilder = ChunkData.builder()
                                 .content(chunkContent).chunkType("image")
-                                .pageNumber(imgPage).pageRange(String.valueOf(imgPage))
                                 .imageKeys(java.util.List.of(img.getImageKey()));
+                        if (imgPage != null) {
+                            chunkBuilder.pageNumber(imgPage).pageRange(String.valueOf(imgPage));
+                        }
                         if (context != null && !context.isBlank()) {
                             chunkBuilder.title(context).headingPath(context);
                         }
@@ -489,6 +500,40 @@ public class IngestionConsumer implements IngestionHandler {
 
                     log.info("[TIMING] DOCX/PPT image upload & OCR: {} ms, {} images uploaded, {} ocr chunks",
                             System.currentTimeMillis() - tDocxImg, uploaded, imageChunks.size());
+                }
+
+                // 4.8 docx 页码富化（source-preview IF-012，kb-core REQ-B02/B03；ADR-0013 转换借页）：
+                //     分片落库前借 OO 转换分页把分片文本映射到页码。恒不抛出（契约不变量）：
+                //     转换失败/超时/不可达 → 空映射 → 字段留空（缺项 = 既有无页码路径），绝不阻断摄入；
+                //     仅 docx 生效（新摄入与重新分片同径，REQ-B06），其余格式页码行为归既有管线。
+                if ("docx".equalsIgnoreCase(extension) && fileBytes != null && !chunks.isEmpty()) {
+                    try {
+                        String sourceUrl = onlyOfficeServiceProvider.getObject().buildRawFileUrl(kbId, fileId);
+                        List<String> contents = new ArrayList<>(chunks.size());
+                        for (ChunkData c : chunks) {
+                            // 图片分片的 content 是截图 OCR 文本而非文档正文：它与转换 PDF 文本的唯一命中只能是
+                            // 巧合（真实文档 32 个图片分片里 4 个被碰上）——传空串按契约缺项，页码留空
+                            contents.add("image".equals(c.getChunkType()) ? "" : c.getContent());
+                        }
+                        Map<Integer, PageAnchor> anchors = pageAnchorEnricher.computePageAnchors(sourceUrl, contents);
+                        if (!anchors.isEmpty()) {
+                            int applied = 0;
+                            for (int i = 0; i < chunks.size(); i++) {
+                                PageAnchor anchor = anchors.get(i);
+                                if (anchor != null && anchor.pageNumber() != null) {
+                                    chunks.get(i).setPageNumber(anchor.pageNumber());
+                                    chunks.get(i).setPageRange(anchor.pageRange());
+                                    applied++;
+                                }
+                            }
+                            log.info("[PageAnchor] docx page anchors applied: file={}, {}/{} chunks",
+                                    fileId, applied, chunks.size());
+                        }
+                    } catch (Exception e) {
+                        // 契约恒不抛出，此为防御性兜底：富化失败按无页码路径继续
+                        log.warn("[PageAnchor] docx page anchor enrichment failed (non-blocking): file={}, {}",
+                                fileId, e.getMessage());
+                    }
                 }
 
                 // 5. 存储切片（含 Embedding + MySQL + Milvus；父子切片策略启用父分片聚合）

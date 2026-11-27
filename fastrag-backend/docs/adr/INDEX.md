@@ -3,7 +3,7 @@ name: adr group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-03
+updated: 2026-11-19
 ---
 # adr — group index
 
@@ -35,6 +35,12 @@ updated: 2026-11-03
 
 - Path: `adr/0012-excel-row-slice-at-parse.md`
 - Summary: excel_row 切片由解析期 ExcelRowSlicer 装配多 TABLE 节点，分片器分派缝不变，豁免原子溢出二次拆分。
+- Status: draft
+
+### Docx 转换借页（摄入管线借 OnlyOffice 分页填充分片页码）
+
+- Path: `adr/0013-docx-conversion-page-borrowing.md`
+- Summary: docx 分片页码经 Document Server 转换服务 docx→PDF 借分页填充，失败留空不阻塞摄入；pptx 用幻灯片序号；存量不回填。
 - Status: draft
 
 ### Nav Perm Tree Decoupling

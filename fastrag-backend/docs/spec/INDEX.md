@@ -3,7 +3,7 @@ name: spec group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-17
+updated: 2026-11-19
 ---
 # spec — group index
 
@@ -117,6 +117,18 @@ updated: 2026-11-17
 
 - Path: `spec/retrieval.md`
 - Summary: —
+
+### Source Preview Frontend
+
+- Path: `spec/source-preview-frontend.md`
+- Summary: 来源预览前端规格——会话中心来源预览双栏大抽屉（列表+预览）、入口与旧抽屉收编、Office/PDF/MD/图片预览路由、参考段落高亮与定位、失败降级矩阵。
+- Status: draft
+
+### Source Preview
+
+- Path: `spec/source-preview.md`
+- Summary: 来源预览——会话中心知识来源的原文件就地预览与参考段落高亮：锚定数据现拉、解析管线页码富化（pptx 序号/docx 转换借页）、预览服务只读语义与失败降级。
+- Status: draft
 
 ### spec/tools-skills-mcp.md
 

@@ -3,7 +3,7 @@ name: Docs index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-03
+updated: 2026-11-19
 ---
 # docs index
 
@@ -23,7 +23,7 @@ updated: 2026-11-03
 ### Interfaces
 
 - Path: `interfaces.md`
-- Summary: FastRAG 外部 HTTP/SSE API 契约——Widget 资产对话域与解析策略 excel_row 保存校验域。
+- Summary: FastRAG 外部 HTTP/SSE API 契约——Widget 资产对话域、解析策略 excel_row 保存校验域、分片管理域与来源预览页码语义标注域。
 - Status: draft
 
 ## Sub-directories

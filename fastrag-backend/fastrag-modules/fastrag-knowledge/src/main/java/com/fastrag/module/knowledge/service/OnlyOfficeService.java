@@ -39,6 +39,14 @@ public interface OnlyOfficeService {
     String signRawFileToken(String kbId, String fileId);
 
     /**
+     * 组装 Document Server 容器可回访的原文件 URL（raw 免登录面 + signed token，
+     * storage-base-url 视角）。来源预览页码富化（IF-012）转换 url 模式消费。
+     *
+     * @return 形如 {@code {storage-base-url}/api/kb/{kbId}/files/{fileId}/onlyoffice/raw?token=…}
+     */
+    String buildRawFileUrl(String kbId, String fileId);
+
+    /**
      * 处理 OnlyOffice Document Server 回调。
      *
      * @return OnlyOffice 标准响应体：{@code {error: 0/1, actions: [...]}}

@@ -1,21 +1,21 @@
 ---
 name: Interfaces
-summary: FastRAG 外部 HTTP/SSE API 契约——Widget 资产对话域、解析策略 excel_row 保存校验域与分片管理域。
+summary: FastRAG 外部 HTTP/SSE API 契约——Widget 资产对话域、解析策略 excel_row 保存校验域、分片管理域与来源预览页码语义标注域。
 type: api
 id: DOC-INTERFACES
 status: draft
-updated: 2026-11-17
-satisfies: [SPEC-WIDGET, SPEC-PARSE-STRATEGY]
-decisions: [ADR-0010-WIDGET-TOOL-CHANNEL-SNAPSHOT-PROTOCOL, ADR-0012-EXCEL-ROW-SLICE-AT-PARSE]
+updated: 2026-11-19
+satisfies: [SPEC-WIDGET, SPEC-PARSE-STRATEGY, SPEC-SOURCE-PREVIEW]
+decisions: [ADR-0010-WIDGET-TOOL-CHANNEL-SNAPSHOT-PROTOCOL, ADR-0012-EXCEL-ROW-SLICE-AT-PARSE, ADR-0013-DOCX-CONVERSION-PAGE-BORROWING]
 declares: [ERR-WG-SCHEMA-INVALID, ERR-WG-NOT-IN-BINDING, ERR-WG-BOUND-DELETE, ERR-WG-OVERSIZE, ERR-WG-ACTION-OVERSIZE, ERR-WG-BINDING-LIMIT, ERR-PS-EXT-DOMAIN, ERR-PS-HEADER-RANGE, ERR-PS-SLICE-START, ERR-PS-ROWS-PER-SLICE]
-hash: "68fb176e65c6"
-summaryHash: "68fb176e65c6"
+hash: "550ebc5fd014"
+summaryHash: "550ebc5fd014"
 ---
 
 # API Contract — FastRAG
 
-**Version:** v1.2.0  **Source:** `docs/spec/widget.md` + `modules/widget.md`（Widget 域）；`docs/spec/parse-strategy.md` §4.8 + `modules/parse-strategy.md`（解析策略 excel_row 增量域，API-013~015）；`modules/chunk-management.md`（分片管理域，API-016~022）
-**Compatibility:** Widget 域全部为新增面；v1.1.0 追加解析策略保存端点的 excel_row 校验契约（存量 CRUD 面早在 v1.0 前存在，本文仅登记 excel_row 增量拒绝面）；v1.2.0 登记分片管理 CRUD 七端点（存量面补登记，行为以 modules/chunk-management.md 契约为准）；后续只增不改（字段退役走硬删除 + 版本主位递增）
+**Version:** v1.3.0  **Source:** `docs/spec/widget.md` + `modules/widget.md`（Widget 域）；`docs/spec/parse-strategy.md` §4.8 + `modules/parse-strategy.md`（解析策略 excel_row 增量域，API-013~015）；`modules/chunk-management.md`（分片管理域，API-016~022）；`docs/spec/source-preview.md` + `modules/source-preview.md`（来源预览域，v1.3.0——**零新端点**，仅 API-018 页码语义标注，ADR-0013）
+**Compatibility:** Widget 域全部为新增面；v1.1.0 追加解析策略保存端点的 excel_row 校验契约（存量 CRUD 面早在 v1.0 前存在，本文仅登记 excel_row 增量拒绝面）；v1.2.0 登记分片管理 CRUD 七端点（存量面补登记，行为以 modules/chunk-management.md 契约为准）；v1.3.0 来源预览链零新端点——API-018 追加 pageNumber/pageRange 语义不变量（纯标注，响应结构零变化）；后续只增不改（字段退役走硬删除 + 版本主位递增）
 **Wire 约定:** 全部 HTTP 端点返回统一包装 `ApiResponse{code:int, data:T, message:string}`——**code=200 成功**，业务错误 = HTTP 200 + 非 200 code（400 校验 / 403 越权 / 404 不存在 / 409 冲突）；`401` 保留给鉴权失效。SSE 端点响应流为 `text/event-stream`，事件词汇见 API-011/012。
 
 ## 共享类型 {#shared-types}
@@ -588,6 +588,8 @@ interface ChunkDto {
 **Producer constraints:** 归属校验以 `chunk.kbId == 路径 kbId` 为准。
 **Invariants:**
 - 返回的 ChunkDto 不含 children（父子嵌套仅列表接口组装）
+- `pageNumber`/`pageRange` 语义（source-preview 链消费标注，ADR-0013）：PDF=解析页标记、pptx=幻灯片序号、docx=OO 转换借页（`onlyoffice.convert.enabled=true` 时新摄入填充，失败/超时留空）、其余格式恒空；**可空是常态语义**，消费方（来源预览锚定）必须容忍空值（仅文本高亮、无页级定位）
+- 来源预览锚定查询 = 本端点按 `{fileId}_chunk_{n}` 逐条调用（零新端点）；分片不存在/跨库的现状 500 通用文案使「文件已删除」与「分片已失效」两类失败**不可区分**，前端合并呈现（收敛候选见上方 Errors 条目）
 
 ## API-019 — 手工创建分片 {#api-019}
 

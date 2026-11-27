@@ -32,7 +32,7 @@ fastrag-backend
 
 ---
 
-# 特性清单（22 项 = 2026-09-16 决议 18 项 + 2026-09-25 新增 #19 new-conversation + 2026-09-26 新增 #20 qa-generation + 2026-10-14 新增 #21 conversation-trace + 2026-10-30 新增 #22 widget）
+# 特性清单（23 项 = 2026-09-16 决议 18 项 + 2026-09-25 新增 #19 new-conversation + 2026-09-26 新增 #20 qa-generation + 2026-10-14 新增 #21 conversation-trace + 2026-10-30 新增 #22 widget + 2026-11-19 新增 #23 source-preview）
 
 ## 1. IAM 认证与账号权限 — iam
 
@@ -256,6 +256,16 @@ fastrag-backend
 - **Priority:** 中高
 - **Chain status:** contract（2026-10-31：design 成稿 [modules/widget.md](./modules/widget.md)（IF-004/IF-005，widget 包落 fastrag-application、WidgetMiddleware 落 fastrag-agent order=14、render_widget 独立 type="widget"）+ [modules/widget-frontend.md](./modules/widget-frontend.md)（WidgetCardRenderer 唯一渲染入口）+ [adr/0010](./adr/0010-widget-tool-channel-snapshot-protocol.md) + [adr/0011](./adr/0011-widget-template-dsl.md)；contract 成稿 [interfaces.md](./interfaces.md)（API-001~012 + ERR-WG-* 六码声明 + 共享类型 TS IDL）+ [ui/ui.md](../ui/ui.md) widget 三节 + IF-004/005 深化（边界/并发/生命周期语义）；widget 范围 check 零 error。tdd 成稿（2026-10-31）：[tdd/widget.md](./tdd/widget.md)（后端 S1~S9 切片 ~45 用例：三档校验逐档/生命周期/播种幂等/绑定上限/协议装配/render_widget 执行链/回传推进/快照守恒/双处双端守护，全 AFK）+ [tdd/widget-frontend.md](./tdd/widget-frontend.md)（前端 S1~S9 切片：转换点/守护与降级/交互窗口/回传链路/工作台/绑定面板/历史同构/浏览器条件/HITL 走查）；红绿循环已执行（2026-10-31 /idd-implement）：后端 widget 包 20 文件 + 集成 9 处 + DDL 双处 + 测试 8 类 50 断言（application+agent 全量回归 BUILD SUCCESS 零回归）；前端 28 文件（19 组件/渲染器/三页/绑定面板/回传链路/导航接线）+ 测试 9 文件（vitest 24 文件 200/200、vue-tsc 零错误）；module 双档 logic/trace/code 落档（Deviations 5 条含 resolveSnapshot 签名修订）。遗留：真实联调（后端 8081+模型+绑定资产，前端 S8 浏览器路径/S9 走查同批）。链状态：implement ✅（联调待启））
 
+## 23. 来源预览 — source-preview
+
+- **代码证据（复用面）**：会话中心来源折叠块与 420px 抽屉（SourcesBlock.vue 双形态：流内 SourceItem 含 content / 历史 MessageReference 投影 conversation.ts:47-55）、jumpToChunk 分片定位约定（SourcesBlock.vue:88-93，chunkId={fileId}_chunk_{index}）、OnlyOffice config 签发/raw/callback/JWT 全套（onlyoffice-editing 链，REQ-A01~E06）、useOnlyOffice composable（scrollToPage/highlightText 封装）与 OnlyOfficeViewer.vue 精简覆盖清单（选区桥不复用）、DocumentPreviewPanel chunks 视图、pdfjs-dist 依赖 + AiChunkPdfOverlay.vue PDF.js 先例、KbChunk pageNumber/pageRange（PDF 页感知 KbChunk.java:49-50）、PDF 页标记管线（DocumentParserImpl.java:143-155 → ChunkingServiceImpl.java:784-804）、docx POI 流式解析无页码（DocumentParserImpl.java:689）、流内 sources 提取与 references 落库（AppServiceImpl.java:866-920/972）
+- **可能 REQ 区域**：锚定数据（参考段落锚定=分片全文+页码，预览按引用索引现拉、流内/历史同源、零新端点）、解析管线页码富化（PDF 现状保留 / pptx 幻灯片序号 / docx 经 Document Server 转换服务借分页+失败留空降级 / 其余格式留空 / 存量不回填 / 零 DDL）、预览服务语义（复用 OO config 鉴权面、预览纯只读、零新端点零新免登录面零新保存入口）
+- **Depends on:** new-conversation（消息引用与流内 sources 数据源）、onlyoffice-editing（config 签发与免登录面复用）、file-ingestion（解析管线与转换借页落点）、chunk-management（分片查询与重分片语义）
+- **Shared by:** 无（登记后续：runtime.vue 接入、PDF 文本搜索高亮、按条目分色高亮）
+- **Depth signal:** 2026-11-19 grill 五批 15 项裁决全部锁定，决策快照落根 CONTEXT.md「知识来源预览决策快照」#1-15；对标 WeKnora 知识来源溯源预览
+- **Priority:** 中
+- **Chain status:** implement ✅（2026-11-19/20 五阶段连推 grill→spec→design→contract→tdd→implement：文档链见上；红绿循环已执行——后端 IF-012 PageAnchorEnricher（OO 转换借页客户端+PDFBox 逐页文本+窗口评分保守映射+硬降级）落 fastrag-knowledge parser 包、IngestionConsumer「4.8 页码富化」步接入、ChunkingServiceImpl REQ-B05 页码 Integer 化修正、application.yml onlyoffice.convert.* 四键；测试 S1~S6 全绿 33 用例（转换四分支降级/pptx 页码/回归族/管线装配真库/锚定现状断言/零面守护），**knowledge 模块全量 254/254 BUILD SUCCESS 零回归**；前端 SourcePreviewPanel/OnlyOfficePreviewLite/PdfPageViewer/helpers + preview-highlight 插件（callCommand+Builder API 着色，三级降级）+ SourcesBlock 收编改造与接线，vitest S1~S7 全绿 65 用例，**全仓前端 281 用例仅 2 失败且为 widget 链基线既有**（stash 对照实证）、vue-tsc 零错误；实现记录见 modules/source-preview.md 与 modules/source-preview-frontend.md #logic/#trace/#code（Deviations：窗口评分替代前缀探针/REQ-B05 历史偏差修正/pptx 页码为既有行为仅补锁定测试/宿主 curl 转换 503 异常登记）。遗留：**S7/S8 HITL 人工项**（真转换端到端+转换分页与 OO 渲染一致性抽样+DS 停机降级体验+真面板高亮走查+响应式/键盘走查，需起 DS 容器与真实文档同批执行）；真实联调（后端 8081+前端 3000+真文档）待用户启动）
+
 ---
 
 # 跨特性共享代码
@@ -287,6 +297,7 @@ fastrag-backend
 第 7 批（应用层）:   16 workflow → 17 agent → 15 app-center
 第 8 批（消费端）:   18 operation-analytics
 第 9 批（对话交互增强）: 22 widget（依赖 15 app-center / 17 agent 前置）
+第 10 批（溯源体验）:   23 source-preview（依赖 19 new-conversation / 6 onlyoffice-editing / 4 file-ingestion 前置）
 ```
 
 规则：特性 X 的链在其依赖特性链完成前不启动（共享依赖先行）；链编排沿用上位决议（核心 8 项完整链 + 其余 shape-only），如需在普通 commit 信息中追溯：本地图证据基准为 HEAD d8f30cd。

@@ -142,6 +142,13 @@ public class OnlyOfficeServiceImpl implements OnlyOfficeService {
     }
 
     @Override
+    public String buildRawFileUrl(String kbId, String fileId) {
+        // storage-base-url = DS 容器视角回访宿主后端的地址（与编辑链 document.url 同源语义）
+        return storageBaseUrl + "/api/kb/" + kbId + "/files/" + fileId + "/onlyoffice/raw"
+                + "?token=" + signRawFileToken(kbId, fileId);
+    }
+
+    @Override
     public String buildDocumentKey(String fileId, LocalDateTime updatedAt) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

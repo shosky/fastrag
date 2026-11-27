@@ -9,8 +9,8 @@ satisfies: [SPEC-PORTAL-FRONTEND, SPEC-NAV-SHELL-FRONTEND, SPEC-WIDGET-FRONTEND]
 decisions: [ADR-PORTAL-INDEPENDENT-SHELL, ADR-NAV-PERM-TREE-DECOUPLING, ADR-0010-WIDGET-TOOL-CHANNEL-SNAPSHOT-PROTOCOL, ADR-0011-WIDGET-TEMPLATE-DSL]
 declares: []
 profile: frontend
-hash: "1ad1b6cacdcd"
-summaryHash: "1ad1b6cacdcd"
+hash: "15b0b59dd789"
+summaryHash: "15b0b59dd789"
 ---
 
 # UI Contract — 首页门户与平台导航壳
@@ -155,6 +155,18 @@ summaryHash: "1ad1b6cacdcd"
 - 结果反馈 — 源：端点 confirmedCount/skippedCount；交互：成功 toast「已确认 X 条，跳过 Y 条」+ 刷新列表 + 清空选中；失败 toast（拦截器注入 message）保留选中可重试。
 - 状态筛选项 — 源：静态 draft/confirmed 两值（本期清偿「启用/停用」死选项偏差，决议 D8）。
 
+
+### 来源预览面板（source-preview 链，2026-11-19）
+
+锚点：PAGE-301（spec/source-preview-frontend.md 声明）；快照 #1/#2/#10。
+
+- 来源折叠块来源行「预览原文」按钮 — 源：来源条目；显示：流内/历史双形态恒显；交互：打开来源预览面板（同开双栏大抽屉）。
+- 「查看全部 N 条来源」入口 — 源：来源集合；显示：来源非空；交互：打开面板列表态（**收编**既有 420px 独立列表抽屉，旧抽屉不再出现）。
+- 面板左栏来源列表 — 源：消息自带 `MessageReference`/`SourceItem`；显示：面板打开；交互：条目点击=切换右栏预览并滚动定位；失效条目标记「分片已失效」（STATE-303）。
+- 面板右栏预览路由 — 源：文件扩展名；显示：选中条目；交互：Office 六格式 → OnlyOfficePreviewLite（view 模式强制覆盖 + permissions.edit=false，纯只读）；PDF → PDF.js 页级定位；md/txt → DocumentPreviewPanel chunks 视图；图片 → 切片图片网格；长尾 → 跳分片页引导。
+- 失败卡片 — 源：失败原因映射（见数据映射）；显示：预览失败；交互：「跳转分片页」按钮（既有 jumpToChunk 平移）。
+- 关闭 — 源：抽屉内建；交互：关闭即销毁 OO 实例与 iframe postMessage 监听（STATE-301）。
+
 ## 状态契约 {#state-contract}
 
 ### 手册渲染回退态
@@ -239,6 +251,19 @@ loading/empty/error 由既有页面自持，本契约不重述；铃铛感知页
 
 显式不适用：列表查询的 loading/empty/error 由面板既有逻辑自持，本契约不重述；无表单输入，输入边界即「选中集合规模 ≤ 10000」。
 
+
+### 来源预览面板态（source-preview 链）
+
+锚点：STATE-301~307（spec/source-preview-frontend.md 声明）；高亮通道为 spike 实证裁决（宿主 SearchAndHighlight 0 命中、Builder API 未打包 → preview-highlight 插件下行）。
+
+- STATE-301 面板关闭 — 宿主页 `panelVisible` ref 持有；关闭回调销毁 OO 实例与监听。
+- STATE-302 锚定加载中 — 右栏骨架屏；逐条并发调 API-018（并发上限 4）。
+- STATE-303 锚定部分缺失 — 单条 404/业务错误→条目标记失效，不传染其他条目。
+- STATE-304 OO 加载→就绪 — 加载文案→渲染→执行该文件全部参考段落同色高亮（锚文本优先级：流内快照 content > 现拉 content）。
+- STATE-305 失败卡片 — 四类呈现（见数据映射：文件已删除与分片已失效现状合并）；「跳转分片页」出口。
+- STATE-306 高亮降级链 — 着色→命中滚动→missed 逐锚回报；docx 无页码且搜不到→「未能定位参考段落」提示。
+- STATE-307 全失效空态 — 该文件全部条目失效的聚合卡片。
+
 ## 数据映射 {#data-mapping}
 
 - `src/content/manual.md`（Vite ?raw）→ `parseManualToc()` @ `utils/manualToc.ts` → 目录树 → ManualToc
@@ -276,6 +301,15 @@ loading/empty/error 由既有页面自持，本契约不重述；铃铛感知页
 - 选中集合 → 弹窗统计（共 N / 跳过 M / 本次确认 K） — 转换：QaPanel computed（按 `status === 'confirmed'` 分派跳过数）
 - 响应 `{confirmedCount, skippedCount}` → toast 文案「已确认 X 条，跳过 Y 条」 — 直读拼接，无适配层
 
+
+### source-preview 链映射
+
+- API-018 `ChunkDto` → `SourceAnchor{content, pageNumber, title}` — 转换：`toSourceAnchor()` @ 面板组件内联（useSourceAnchors，浅模块内联）；pageNumber 可空是常态语义。
+- 消息 `MessageReference`/`SourceItem` → 面板列表行 — 直映射零变换（kbId/fileId/fileName/chunkIndex/chunkType/score）。
+- 锚文本选择 — 流内快照 `SourceItem.content` 优先，历史/无快照回退现拉 `ChunkDto.content`（防重分片漂移错位高亮）。
+- 失败原因映射（四类呈现）— `403` → 无知识库权限；`200+500` 通用文案 → 「文件已删除或分片已失效」（API-018 现状不可区分，合并呈现；后端 RuntimeException→BusinessException 收敛后拆分，收敛候选已登记 API-018）；OO config 业务错误 503 → 仅预览模式未开启；fetch 网络失败 / api.js 加载失败 → 服务不可达。
+- `pageNumber` → PDF.js 初始页 / OO 插件滚动定位参数 — 空值时仅文本高亮、无页级定位。
+
 ## API 依赖 {#api-dependency}
 
 无。门户一期零后端接口（CONTEXT.md 决策快照 23），不引用任何 `API-*` / `ERR-*`。
@@ -304,3 +338,11 @@ loading/empty/error 由既有页面自持，本契约不重述；铃铛感知页
 - Mock/fixture：前端 vitest 组件测试（勾选派生禁用态 / 弹窗统计 N-M-K / 成功清空选中，落 `QaPanel.test.ts`）；后端 Mockito（混选跳过 / 原子回滚 / 超限拒绝，落 `QaPairServiceImplTest`）。
 
 注：`ERR-WG-NOT-IN-BINDING` / `ERR-WG-OVERSIZE` 为对话流内工具路径错误（非 HTTP），前端仅表现为「无卡片」，无独立错误态。
+
+### source-preview 链
+
+- API-018（分片详情） — Source：`docs/interfaces.md` v1.3.0（本仓，pageNumber 语义标注同版本）；消费形态=按 `{fileId}_chunk_{n}` 逐条调用、并发上限 4、逐条失败隔离。兼容窗口：ChunkDto 字段只增不改；pageNumber 可空为硬语义。
+- `GET /api/kb/{kbId}/files/{fileId}/onlyoffice/config`（既有端点，老布局契约端点排除面，无 `API-*` 编号） — Source：运行时 springdoc OpenAPI + design/onlyoffice-editing.md §2；前端经既有 `getOnlyOfficeConfig()` 封装消费，本链仅覆盖 customization 与 view 模式，端点契约零改动。
+- 无新 `ERR-*` 声明（失败原因映射复用 API-018 既有状态语义 + OO config 既有业务错误）。
+- Mock/fixture：锚定空页码/404/403/500 四例 + OO 加载失败，落 tdd 期前端切片。
+

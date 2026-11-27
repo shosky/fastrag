@@ -3,7 +3,7 @@ name: modules group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-17
+updated: 2026-11-19
 ---
 # modules — group index
 
@@ -41,6 +41,18 @@ updated: 2026-11-17
 
 - Path: `modules/portal-frontend.md`
 - Summary: 首页门户层前端——PortalLayout 顶部导航壳承载门户首页/操作手册/产品动态三页，菜单数组驱动，内容全部构建期静态化，与平台壳平级并存。
+- Status: draft
+
+### Source Preview Frontend
+
+- Path: `modules/source-preview-frontend.md`
+- Summary: 来源预览前端域：双栏面板 SourcePreviewPanel 与 OO 只读嵌入+插件下行高亮 OnlyOfficePreviewLite 两个深组件。
+- Status: draft
+
+### Source Preview
+
+- Path: `modules/source-preview.md`
+- Summary: 来源预览后端面：分片页码富化（IF-012，docx 转换借页/降级留空）与 pptx 幻灯片页码解析缝；锚定与预览签发零新面。
 - Status: draft
 
 ### Widget Frontend

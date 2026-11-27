@@ -225,6 +225,32 @@
 33. 权限与越权〔批次 7，代裁〕：Widget CRUD 属主/管理员服务层判权（sandbox_config 范式，越权返回业务错误）；复制内置模板登录即可；绑定管理 app:edit；回传沿用两通道端点既有鉴权（app 通道 app:use / 会话通道登录），不新增鉴权面；**运行时 render_widget 校验 widgetId ∈ 本次绑定集合**，集合外拒绝并 Error 回灌 LLM（fail-closed，防 prompt 注入诱导渲染任意 widget，对齐 KB_HANDLE_MAP fail-closed 先例）。
 34. 可达性〔批次 7，代裁〕：仅约束本特性新代码——卡片交互元素一律真实 button/input 元素（Element Plus 组件天然可达）、焦点顺序 = DOM 顺序、交互元素不用裸 div+click；不做 skip-link/ARIA 地标增强（门户链快照 #22 口径沿用）。
 
+## 来源预览术语（2026-11-19 知识来源预览特性，idd-grill 批次 1 起）
+
+**知识来源预览（Source Preview）** — 会话中心消息知识来源的原文件就地预览能力：右侧弹出大抽屉，左栏该消息来源列表、右栏原文预览（Office 六格式走 OnlyOffice），打开即定位并高亮参考段落；流内与历史双形态同能力。Avoid: 跳 chunks（既有跳知识库分片页动作，互补保留）、文件预览对话框（FilePreviewDialog，知识库文件域对话框预览，另一物）。
+
+**来源预览面板（Source Preview Panel）** — 知识来源预览的承载容器：单个约 70% 宽的 el-drawer 双栏布局（左来源列表 + 右预览区），点不同来源条目右侧预览随之切换；既有 420px「全部来源」抽屉被其收编（避免双抽屉并存）。Avoid: 全部来源抽屉（被收编的旧列表抽屉）、双层抽屉（已否方案）。
+
+**参考段落锚定（Reference Anchor）** — 知识来源预览中定位并高亮参考段落的依据：分片 content 文本 + pageNumber 页码，随 chunk 体携带，预览时按 chunkIndex 现拉单分片端点获得；文本搜索高亮为主、页级滚动定位为兜底。Avoid: sources 事件（流内推送，无页码）、消息引用（落库投影，无页码无 content）。
+
+### 知识来源预览决策快照（idd-grill 2026-11-19，批次滚动，供 /idd-spec 消费）
+
+1. 预览入口（批次 1）：折叠块内每条来源行与全部来源列表两处都加「预览原文」动作，同开来源预览面板；既有「原文/跳 chunks」按钮保留不动（分片页有 QA 提炼等深加工入口，与预览互补）。
+2. 承载形态（批次 1）：单个大抽屉（约 70% 宽）双栏——左来源列表、右 OnlyOffice 预览区，点不同来源右侧预览切换；推论：既有 420px「全部来源」抽屉被大抽屉收编，「查看全部 N 条来源」直接开面板；已否：两层抽屉堆叠（遮蔽）、推拉式面板（聊天区重排抖动）。
+3. 双形态同能力（批次 1）：流内 SourceItem 与历史 MessageReference 同一预览能力同一面板；锚定数据统一按 fileId+chunkIndex 预览时现拉，不依赖流内 content（历史消息溯源是消息引用落库 REQ-F02 的初衷场景，不得砍）。
+4. 锚定数据与管线页码富化（批次 2）：锚定数据（参考段落锚定）按 chunkIndex 现拉既有单分片端点（`GET /kb/{kbId}/chunks/{chunkId}`，chunkId={fileId}_chunk_{index} 与 jumpToChunk 同源约定）——零新契约、零 DDL、sources 事件与 references 投影零改动。管线页码富化〔2026-11-19 用户裁定方向〕：PDF 现状保留（PDFBox 页标记已有，DocumentParserImpl.java:143-155→ChunkingServiceImpl.java:784-804）；pptx 记 slide 序号（幻灯片序号=天然页码，零新依赖）；docx 经 OnlyOffice 转换服务 docx→PDF 借分页（转换与 OO 预览同渲染引擎、分页一致性好；**降级语义硬性**：转换失败/超时→页码留空、解析不中断——摄入管线新增对 OO 容器的运行时耦合是接受的对价）；xls/xlsx/md/txt/html/csv 无页概念留空；仅新摄入与重新分片生效，存量不批量回填（重分片是用户显式动作）。
+5. 高亮通道（批次 2）：文本级高亮为**验收必需**，通道按 design 期 spike 裁决——宿主 `SearchAndHighlight` 在 OO 8.3.3 存在（起容器 grep app.js）→走宿主通道（useOnlyOffice.highlightText 既有封装）；不存在→走插件下行通道（chunk-boundary 选区桥同构：宿主→插件消息 + Document Builder API 搜索上色）。已否：仅页级定位（docx 无页码时等于无定位，不满足需求原文「高亮参考段落」）。
+6. 高亮呈现（批次 2）：打开文件预览即该文件**全部参考段落同色高亮** + 点列表条目滚动定位到对应段；按条目分色登记为插件通道成立后的升级项，一期不承诺。
+7. PDF 预览路径（批次 3）：复用 PDF.js（pdfjs-dist 已有依赖、AiChunkPdfOverlay.vue 渲染+覆盖层先例）做页级滚动定位（pageNumber 现成）；PDF 文本搜索高亮登记升级项一期不做（与 OO 高亮是两套技术栈，并做拖主路径）；已否浏览器原生 blob 渲染（不可编程定位）。
+8. 其他格式覆盖（批次 3）：md/txt 走 DocumentPreviewPanel（chunks 视图定位到该分片，零新开发）；图片分片面板内展示 imageKeys；html/csv/音视频等长尾格式面板内「跳 chunks」兜底。
+9. 失败降级统一口径（批次 3）：面板内失败态卡片区分原因（仅预览模式未开启/服务不可达/无知识库权限/文件已删除/分片已失效）+「跳转分片页」按钮；一期**不复刻** mammoth/xlsx/pptx-preview 降级渲染（OO 是本特性主路径，降级链留在文件域 FilePreviewDialog）。锚文本优先级规则：流内来源用当时快照 content 作搜索文本（防重分片内容漂移错位高亮），历史来源用现拉 content；搜不到依次降级：文本高亮→页级定位→失败卡片。
+10. 预览只读语义（批次 4）：预览面板前端统一覆盖 mode=view + permissions.edit=false，纯只读；已否按角色透传 edit 构建（防「对话里顺手改文件→重分片→旧消息引用漂移」隐式耦合）；编辑入口留在知识库文件域 office-edit 页。
+11. OnlyOfficeViewer 复用边界（批次 4）：新建轻量 OO 预览封装（复用 useOnlyOffice composable，不复用 OnlyOfficeViewer 组件）——选区捕获桥（chunk-boundary 心跳/BroadcastChannel/postMessage 状态机约 90 行）与预览场景正交，零带入；若 #5 spike 裁决走插件下行通道，高亮桥在新组件内自建（仅宿主→插件下行，不带上行捕获）。
+12. 一期覆盖面（批次 4）：仅会话中心对话页（需求原文范围）；应用调试对话 runtime.vue 来源块为独立内联实现，接入登记后续（预览面板组件化后接入成本低，不返工）。
+13. 立项形态（批次 5）：**第 23 项特性，链名 `source-preview`（来源预览）**，跨前后端单链（widget 先例），文档落 `fastrag-backend/docs/`（spec/design/contract/tdd 同链 + `spec/source-preview-frontend.md` 前端伙伴文档，portal-frontend/widget-frontend 先例）；管线页码富化作为本链 REQ 区域之一（动因完全来自本特性，单链覆盖前端 UI + 后端契约 + 解析管线富化三段；与 parse-strategy/file-ingestion 的边界在 spec Out of Scope 声明——解析器既有实现归 file-ingestion，本链只声明「docx 转换借页」新行为与降级语义）。
+14. ADR 提名（批次 5）：「docx 转换借页」提名 ADR（摄入管线新增 OO 容器运行时耦合，跨 file-ingestion 域影响 + 存量数据形成后难回退，符合 ADR 三条件）；高亮通道 spike 裁决结果写入 design 文档不单独 ADR；UI 层决策（只读语义/抽屉收编）可逆不 ADR。
+15. 范围外清单（批次 5）：① 预览面板内编辑（纯只读，#10，面板不设「去编辑」入口）；② mammoth/xlsx/pptx-preview 降级渲染（#9）；③ PDF 文本搜索高亮（升级项）；④ 按条目分色高亮（升级项，挂插件下行通道成立后）；⑤ 存量文件页码回填（#4）；⑥ runtime.vue 接入（#12，登记后续）；⑦ 会话分享/协作预览权限（本项目无会话分享，不存在该面）；⑧ 高亮锚定持久化（每次预览现拉，不做缓存表）。
+
 ## 技术术语
 
 **SSE（Server-Sent Events）** — 服务端推送事件流，用于 LLM 流式输出和 Agent 实时响应。

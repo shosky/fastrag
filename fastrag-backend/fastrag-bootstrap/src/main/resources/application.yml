@@ -175,6 +175,17 @@ onlyoffice:
   # 容器视角：宿主服务用 host.docker.internal（同机 FastRAG）；若 FastRAG 也在容器内则改成 http://fastrag-app:8081
   callback-base-url: ${ONLYOFFICE_CALLBACK_BASE_URL:http://host.docker.internal:8081}
   storage-base-url: ${ONLYOFFICE_STORAGE_BASE_URL:http://host.docker.internal:8081}
+  # docx 转换借页（source-preview IF-012，ADR-0013）：摄入管线把 docx 经 OO 转成 PDF 取分页，
+  # 失败/超时按降级语义留空页码、不阻断摄入（REQ-B03 硬性）。转换服务 /converter 经公开端口代理。
+  convert:
+    # docx 转换借页总开关；false=管线不调转换、docx 页码恒空（REQ-B05 同径降级）
+    enabled: true
+    # Document Server 公开端口（与 url 同源；转换服务 /converter 经其代理）
+    base-url: ${ONLYOFFICE_URL:http://localhost:8082}
+    # 连接超时（对齐 onlyoffice-editing NFR-3 保守口径）
+    connect-timeout-ms: 5000
+    # 读超时=单文件转换硬防线；超时按错误模式降级，不重试
+    read-timeout-ms: 60000
 
 # Actuator 配置
 management:
