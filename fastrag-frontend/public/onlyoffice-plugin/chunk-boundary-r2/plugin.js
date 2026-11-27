@@ -14,6 +14,14 @@
   // 最先执行点：确认插件脚本是否被 OO 启动
   console.log('[OO] plugin script executed (top)')
 
+  // init 定义提到最顶（竞态关键）：编辑器的 init 消息事件可能插在 harness 与本 script 的
+  // 解析间隙派发（a.Asc.plugin.init 未定义即抛 TypeError）——必须同步补齐命名空间与空 init。
+  window.Asc = window.Asc || {}
+  window.Asc.plugin = window.Asc.plugin || {}
+  if (!window.Asc.plugin.init) {
+    window.Asc.plugin.init = function () {}
+  }
+
   // ==================== 状态 ====================
   let selBroadcast = null
   let selRelayWin = null

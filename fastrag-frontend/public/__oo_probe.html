@@ -67,6 +67,13 @@
     const guid = qs.get('guid') || ''
     if (guid) {
       cfg.editorConfig.plugins = { autostart: [guid] }
+      const pd = qs.get('clientPluginsData')
+      if (pd) {
+        try {
+          cfg.editorConfig.plugins.pluginsData = JSON.parse(pd)
+          console.log('[PROBE] pluginsData injected =', JSON.stringify(cfg.editorConfig.plugins.pluginsData))
+        } catch (e) { console.log('[PROBE] pluginsData parse failed:', e.message) }
+      }
       console.log('[PROBE] plugins config =', JSON.stringify(cfg.editorConfig.plugins))
     }
 

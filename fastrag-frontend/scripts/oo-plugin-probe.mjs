@@ -146,7 +146,8 @@ try {
     console.log('[DIAG] failed:', e?.message)
   }
 
-  const executed = logs.some((l) => l.includes('[OO] plugin script executed'))
+  // 判据适配：chunk-boundary 首行日志为 [OO] 前缀；preview-highlight 为 [OO-PH] 前缀（二选一命中即执行）
+  const executed = logs.some((l) => l.includes('[OO] plugin script executed') || l.includes('[OO-PH] plugin.js'))
   console.log('='.repeat(60))
   const green = executed && selectionText
   console.log(green ? '[probe] GREEN — 插件执行 + 取到选中文本' : '[probe] RED — ' + (executed ? '插件已执行但未取到选中文本' : '插件脚本未执行'))
