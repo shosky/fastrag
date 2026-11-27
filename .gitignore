@@ -48,3 +48,9 @@ docker-data/onlyoffice/data/
 # pnpm 误生成（项目使用 npm）
 fastrag-frontend/pnpm-lock.yaml
 fastrag-frontend/pnpm-workspace.yaml
+
+# 仓库根 node_modules 误生成
+/node_modules/
+
+# minio 本地重建镜像的二进制本体（110MB，构建前放入 docker/minio/；Dockerfile 入库）
+docker/minio/minio
