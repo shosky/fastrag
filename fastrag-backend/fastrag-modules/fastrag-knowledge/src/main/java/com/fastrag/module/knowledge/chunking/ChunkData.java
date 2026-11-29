@@ -49,4 +49,9 @@ public class ChunkData {
     private LocalDateTime reviewTime; // 审查时间
     private String reviewNote;        // LLM 边界调整说明
     private String reviewPromptVersion; // 审查 prompt 版本
+
+    // extraction_result JSON 内存承载（kb_chunk.extraction_result 既有列，零 DDL）：
+    // scan-chunking REQ-SC-F03 表格分片 OCR 低置信标记 {"ocrTableLowConfidence":true}
+    // 由 IngestionConsumer 分片后写入，落库映射见 StorageServiceImpl.batchInsertChunks
+    private String extractionResult;
 }

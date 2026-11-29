@@ -40,6 +40,13 @@ public class MediaExtractor {
     private static final String[] VIDEO_EXTENSIONS = {"mp4", "avi", "mov", "mkv", "flv", "wmv", "webm"};
     private static final String[] AUDIO_EXTENSIONS = {"mp3", "wav", "m4a", "aac", "ogg", "flac", "wma"};
 
+    /**
+     * 扫描底图判定阈值（scan-chunking REQ-SC-A01）：渲染覆盖率 ≥85% 页面面积的整页图像判为扫描底图。
+     * 与 ai-chunking「扫描底图（≥85% 页面）跳过」同口径（AiChunkServiceImpl 视觉区域 0.85 判据，
+     * 本侧为渲染面积/页面面积单一面积比；阈值同源纪律：任一侧调整须双侧同步，spec 约束）。
+     */
+    static final double SCAN_BASE_IMAGE_COVERAGE_RATIO = 0.85;
+
     @Value("${ai.ffmpeg.path:ffmpeg}")
     private String ffmpegPath;
 
@@ -344,11 +351,13 @@ public class MediaExtractor {
      * - 短边 < 100px 或 面积 < 30,000px² → 跳过（图标、装饰线，ImageFilter 统一尺寸规则）
      * - 面积 < 页面面积 1% → 跳过（页眉页脚装饰、背景纹理）
      * - 图片中心位于页面上/下部 10% 区域 → 跳过（页眉页脚 logo，位置规则）
+     * - 渲染覆盖率 ≥85% 页面面积 → 跳过（扫描底图，scan-chunking REQ-SC-A01：
+     *   纯扫描件的底版或「OCR 识别 PDF」的图像层，与页 OCR 文本分片双重入库，排除提取；
+     *   判定只依赖图像面积与页面面积之比，不依赖该页是否走了 OCR 兜底）
      * - 纯色/纯透明占比 > 85% 或 颜色种类 < 16 → 跳过（纯色色块/占位符，视觉丰富度规则）
      * - PNG 编码后 < 1KB → 跳过（空白/极小图）
      * - 同文档内 MD5/pHash 重复 ≥ 3 次 → 跳过（模板 logo/全局水印，频次规则）
-     * - 超大图片（全页扫描图）不过滤：保留提取 + OCR + 分片，
-     *   扫描页中的表格/文字内容可通过图片 OCR 进入检索（与页文本 OCR 兜底互补）
+     *   真实内容图（覆盖率 <85%）照常提取 + OCR + 按页归并（REQ-SC-A03 口径不变）
      */
     public List<PdfImage> extractPdfImages(
             org.apache.pdfbox.pdmodel.PDDocument pdfDocument,
@@ -360,6 +369,7 @@ public class MediaExtractor {
         int skippedSmall = 0;
         int skippedAreaPct = 0;
         int skippedHeaderFooter = 0;
+        int skippedBaseImage = 0;
         int skippedColor = 0;
         int skippedTinyBytes = 0;
         try {
@@ -403,6 +413,19 @@ public class MediaExtractor {
                         if (isInHeaderFooterZone(boxesByName.get(name.getName()), pageH, imgArea, pageArea)) {
                             skippedHeaderFooter++;
                             continue;
+                        }
+
+                        // 过滤扫描底图（scan-chunking REQ-SC-A01）：渲染覆盖率 ≥85% 页面面积的整页图像，
+                        // 修复纯扫描件「页 OCR 文本分片 + 底图 OCR 图片分片」双重入库
+                        try {
+                            if (isScanBaseImage(name.getName(), boxesByName, w, h, pageArea)) {
+                                skippedBaseImage++;
+                                continue;
+                            }
+                        } catch (Exception judgeEx) {
+                            // REQ-SC-A02：判定失败放行既有提取流程并 warn 记账，底图跳过永不阻断摄入
+                            log.warn("Scan base image coverage judgment failed for image {} on page {}, "
+                                    + "keeping image (non-blocking): {}", name.getName(), pageNum + 1, judgeEx.getMessage());
                         }
 
                         // 重编码为统一 PNG
@@ -459,11 +482,11 @@ public class MediaExtractor {
                         .build());
             }
 
-            int skippedTotal = skippedSmall + skippedAreaPct + skippedHeaderFooter
+            int skippedTotal = skippedSmall + skippedAreaPct + skippedHeaderFooter + skippedBaseImage
                     + skippedColor + skippedTinyBytes + skippedRepeated;
-            log.info("Extracted {} images from PDF ({} pages), skipped {} (small={}, areaPct={}, headerFooter={}, color={}, tinyBytes={}, repeated={})",
+            log.info("Extracted {} images from PDF ({} pages), skipped {} (small={}, areaPct={}, headerFooter={}, baseImage={}, color={}, tinyBytes={}, repeated={})",
                     result.size(), pageCount, skippedTotal, skippedSmall, skippedAreaPct,
-                    skippedHeaderFooter, skippedColor, skippedTinyBytes, skippedRepeated);
+                    skippedHeaderFooter, skippedBaseImage, skippedColor, skippedTinyBytes, skippedRepeated);
         } catch (Exception e) {
             log.error("Failed to extract images from PDF", e);
         }
@@ -579,6 +602,28 @@ public class MediaExtractor {
             }
         }
         return true;
+    }
+
+    /**
+     * 扫描底图判定（scan-chunking REQ-SC-A01）：渲染覆盖率 ≥85% 页面面积 → 整页图像（扫描底图）。
+     * <p>覆盖率 = Σ渲染盒面积/页面面积（{@link #collectImageBoxes(PDPage)} 采集的 CTM 渲染盒）；
+     * 渲染盒缺失（资源含图但内容流未绘制）回退按图片原始像素面积比 (w×h)/pageArea 判定——
+     * 像素与 pt 单位不同系，仅作缺失兜底，如实落档（design Logic）。</p>
+     * <p>判定失败（渲染/面积计算异常）返回 false 放行 + warn 记账（REQ-SC-A02），永不阻断摄入。
+     * 包可见 = 测试缝（tdd S1 判定异常注入）。</p>
+     */
+    boolean isScanBaseImage(String name, Map<String, List<float[]>> boxesByName, int w, int h, double pageArea) {
+        try {
+            List<float[]> boxes = boxesByName.get(name);
+            double coverage = (boxes != null && !boxes.isEmpty())
+                    ? boxes.stream().mapToDouble(b -> (double) (b[2] - b[0]) * (b[3] - b[1])).sum() / pageArea
+                    : (double) w * h / pageArea;
+            return coverage >= SCAN_BASE_IMAGE_COVERAGE_RATIO;
+        } catch (Exception e) {
+            log.warn("Scan base image coverage judgment failed for image {} (degrade to keep, non-blocking): {}",
+                    name, e.getMessage());
+            return false;
+        }
     }
 
     /**

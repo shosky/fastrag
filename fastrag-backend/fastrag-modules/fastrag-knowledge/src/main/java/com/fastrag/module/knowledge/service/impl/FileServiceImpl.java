@@ -38,6 +38,7 @@ import com.fastrag.module.knowledge.model.FileProcessRequest;
 import com.fastrag.module.knowledge.model.ParseStrategyDto;
 import com.fastrag.module.knowledge.model.ParseStrategyRequest;
 import com.fastrag.module.knowledge.parser.DocumentParser;
+import com.fastrag.module.knowledge.parser.ParseArtifactCache;
 import com.fastrag.module.knowledge.parser.ParseResult;
 import com.fastrag.module.knowledge.service.FileService;
 import com.fastrag.module.knowledge.service.ParseStrategyService;
@@ -99,6 +100,8 @@ public class FileServiceImpl implements FileService {
     private final StrategyConfigResolver configResolver;
     private final KbTagMapper tagMapper;
     private final KbTagRelationMapper tagRelationMapper;
+    /** 解析产物缓存（IF-013，scan-chunking）：永久删除链 best-effort 清理（REQ-SC-D08，恒不抛出） */
+    private final ParseArtifactCache parseArtifactCache;
 
     @Override
     public List<FileDto> list(String kbId) {
@@ -608,6 +611,9 @@ public class FileServiceImpl implements FileService {
         try {
             KbFile f = fileMapper.selectById(fileId);
             if (f != null && f.getObjectKey() != null) {
+                // 解析产物缓存清理（scan-chunking REQ-SC-D08）：按对象键回源哈希 → 内容前缀批量清理，
+                // 前置于原对象删除（需回源哈希）；best-effort 失败仅记账不阻断删除（purge 契约恒不抛出）
+                parseArtifactCache.purge(f.getObjectKey());
                 minioService.delete(f.getObjectKey());              // 原始上传文件
             }
             minioService.deleteByPrefix(kbId + "/" + fileId);      // 图片/分段等衍生文件
@@ -863,11 +869,38 @@ public class FileServiceImpl implements FileService {
             byte[] fileBytes = fileStream.readAllBytes();
             fileStream.close();
 
-            // 解析文档：自定义配置用临时策略对象（含自定义解析方式），跳过 LLM 增强；
-            // 否则按扩展名自动解析（预览时传 null 避免 enhanceWithLlm 被触发）
-            ParseResult parseResult = tmpStrategy != null
-                    ? documentParser.parse(new ByteArrayInputStream(fileBytes), f.getExtension(), tmpStrategy, null)
-                    : documentParser.parse(new ByteArrayInputStream(fileBytes), f.getExtension(), null);
+            // REQ-SC-F01（批次 5 增量）：预览接入解析产物缓存（IF-013 旁路，恒不抛出）。
+            // 接入条件：白名单格式（复用 IF-013 supports 判定，白名单唯一事实源在缓存实现）
+            // 且非自定义临时策略（文件绑定策略口径，快照 #18——customConfig 预览无落库策略 id，
+            // 与摄取键天然异构，不入缓存）。
+            // 键参数对齐：strategyId = 自动匹配结果（与摄取上传期 resolveStrategy 同一解析链）、
+            // options 传 null（与 IngestionConsumer.buildParseOptions 无 processing_config 时
+            // 的 null 同构，canonicalOptions 全 "-" 同串）。键边界（正确 miss，非缺陷）：
+            // 摄取消息携带 processing_config 一次性覆盖项（ocrEngine 等引擎/裁剪参数）时其
+            // options 非空 → 与预览 null options 异键，不跨键命中（快照 #18 观测的双跑异键）。
+            // 解析口径对齐：未命中按 strategyId 解析（与摄取同径）——缓存写入的产物须与摄取
+            // 产物一致（含 LLM 增强，失败内部降级原文，恒不抛出），防非增强文本以策略键污染
+            // 缓存被摄取命中后丢失增强（旧口径 parse 传 null 策略跳过增强，产物不可入缓存）。
+            ParseResult parseResult = null;
+            boolean cacheEligible = tmpStrategy == null && parseArtifactCache.supports(f.getExtension());
+            if (cacheEligible) {
+                parseResult = parseArtifactCache.load(fileBytes, null, strategyId, f.getExtension());
+                if (parseResult != null) {
+                    log.info("[PreviewCache] HIT for file={} (extension={}), skip parse (OCR not re-run)",
+                            fileId, f.getExtension());
+                }
+            }
+            if (parseResult == null) {
+                // 解析文档：自定义配置用临时策略对象（含自定义解析方式），跳过 LLM 增强（不入缓存，
+                // 产物与摄取异构）；策略绑定预览按 strategyId 解析（与摄取同径，缓存产物一致）
+                parseResult = tmpStrategy != null
+                        ? documentParser.parse(new ByteArrayInputStream(fileBytes), f.getExtension(), tmpStrategy, null)
+                        : documentParser.parse(new ByteArrayInputStream(fileBytes), f.getExtension(), strategyId, null);
+                if (cacheEligible) {
+                    // best-effort 写入（恒不抛出，REQ-SC-D05 同款降级语义）
+                    parseArtifactCache.store(fileBytes, null, strategyId, f.getExtension(), parseResult);
+                }
+            }
 
             // 分块：自定义配置按临时策略的 config 走规则分片（其他策略类型的预览结果可能与实际略有差异）
             List<ChunkData> allChunks;

@@ -16,6 +16,10 @@ public class ParseResult {
     private List<ChunkTimeSegment> segments;
     private List<ParseImage> images;        // 文档内嵌图片（DOCX 等），由消费方上传 MinIO
     private Map<Integer, String> pageTitles; // PDF 页 → 最近标题（1-based），供图片分片上下文
+    // 走整页 OCR 兜底的扫描页集合（1-based，scan-chunking REQ-SC-F03 内存承载）：
+    // 消费端分片后对「chunkType=table × 页码命中」的分片写 kb_chunk.extraction_result
+    // 低置信标记 {"ocrTableLowConfidence":true}（零 DDL）；解析产物缓存载荷随行投影
+    private java.util.Set<Integer> ocrPageNumbers;
 
     @Data
     @Builder

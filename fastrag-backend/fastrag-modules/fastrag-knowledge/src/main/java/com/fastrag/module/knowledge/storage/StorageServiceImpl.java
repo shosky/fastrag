@@ -264,6 +264,9 @@ public class StorageServiceImpl implements StorageService {
                 kc.setReviewModel(chunk.getReviewModel());
                 kc.setReviewTime(chunk.getReviewTime());
                 kc.setReviewNote(chunk.getReviewNote());
+                // extraction_result 内存承载透传（scan-chunking REQ-SC-F03 表格分片 OCR 低置信
+                // 标记 {"ocrTableLowConfidence":true}；null 走 MyBatis-Plus 非空字段策略，列保持 NULL）
+                kc.setExtractionResult(chunk.getExtractionResult());
                 // LLM 边界审查明细（kb_chunk_llm_review；行数少走普通插入，失败不阻断入库主链）
                 if (chunk.getLlmReviewed() != null && chunk.getLlmReviewed() == 1) {
                     try {
