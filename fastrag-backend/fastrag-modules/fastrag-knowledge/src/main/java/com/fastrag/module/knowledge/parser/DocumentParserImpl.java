@@ -61,6 +61,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetDecoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -93,9 +94,26 @@ public class DocumentParserImpl implements DocumentParser {
     }
 
     /**
+     * 带中止信号的解析（ingest-resilience REQ-IR-C01 僵尸止损）：abortSignal 贯穿 parsePdf
+     * 页循环（扫描页逐页 OCR 重成本所在），命中抛 ParseAbortedException 单页粒度止损；
+     * null = 现状行为（不检查）。
+     */
+    @Override
+    public ParseResult parse(InputStream fileStream, String extension, String strategyId,
+                             ParseOptions options, BooleanSupplier abortSignal) {
+        KbParseStrategy strategy = strategyId != null ? strategyMapper.selectById(strategyId) : null;
+        return parseInternal(fileStream, extension, strategy, options, abortSignal);
+    }
+
+    /**
      * 按显式策略对象解析（预览场景：临时构造的策略对象，未落库，含自定义解析方式与 advanced 配置）。
      */
     public ParseResult parse(InputStream fileStream, String extension, KbParseStrategy strategy, ParseOptions options) {
+        return parseInternal(fileStream, extension, strategy, options, null);
+    }
+
+    private ParseResult parseInternal(InputStream fileStream, String extension, KbParseStrategy strategy,
+                                      ParseOptions options, BooleanSupplier abortSignal) {
         String method = strategy != null ? strategy.getParseMethod() : null;
 
         // 当策略未指定解析方法或为 default 时，根据文件扩展名自动选择解析器
@@ -113,7 +131,7 @@ public class DocumentParserImpl implements DocumentParser {
 
         try {
             return switch (method) {
-                case "pdf" -> parsePdf(fileStream, strategy, options);
+                case "pdf" -> parsePdf(fileStream, strategy, options, abortSignal);
                 case "doc" -> parseDoc(fileStream, strategy);
                 case "docx" -> parseDocx(fileStream, strategy);
                 case "pptx" -> parsePptx(fileStream, extension, strategy);
@@ -123,6 +141,9 @@ public class DocumentParserImpl implements DocumentParser {
                 case "image" -> parseImage(fileStream, extension, strategy, options);
                 default -> parseDefault(fileStream, strategy, options);
             };
+        } catch (ParseAbortedException e) {
+            // 止损信号直通（ingest-resilience REQ-IR-C01）：不得被通用解析失败包装吞掉
+            throw e;
         } catch (Exception e) {
             log.error("Document parsing failed for extension: {}", extension, e);
             throw new RuntimeException("文档解析失败: " + e.getMessage(), e);
@@ -137,7 +158,8 @@ public class DocumentParserImpl implements DocumentParser {
         return ParseMethodRegistry.resolveByExtension(extension);
     }
 
-    private ParseResult parsePdf(InputStream stream, KbParseStrategy strategy, ParseOptions options) throws Exception {
+    private ParseResult parsePdf(InputStream stream, KbParseStrategy strategy, ParseOptions options,
+                                 BooleanSupplier abortSignal) throws Exception {
         byte[] pdfBytes = stream.readAllBytes();
         try (PDDocument doc = Loader.loadPDF(pdfBytes)) {
             int totalPages = doc.getNumberOfPages();
@@ -153,6 +175,11 @@ public class DocumentParserImpl implements DocumentParser {
             Map<Integer, List<PageLine>> geoRows = new LinkedHashMap<>();
             Map<Integer, List<PageLine>> ocrRows = new LinkedHashMap<>();
             for (int pageNum = 0; pageNum < totalPages; pageNum++) {
+                // ingest-resilience REQ-IR-C01：软删在途单页粒度止损——每页开始处检查，
+                // 命中即中止后续页处理（最多再损失当前页成本；生产实证 ~19 页 OCR 白烧 → ≤1 页）
+                if (abortSignal != null && abortSignal.getAsBoolean()) {
+                    throw new ParseAbortedException("file soft-deleted during parse, abort at page " + (pageNum + 1));
+                }
                 List<PageLine> rows = extractGeometryLines(doc, pageNum);
                 int chars = rows.stream().mapToInt(r -> r.text().length()).sum();
                 if (chars < 50) {
@@ -161,8 +188,10 @@ public class DocumentParserImpl implements DocumentParser {
                         java.awt.image.BufferedImage pageImage = renderer.renderImageWithDPI(pageNum, 200);
                         java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
                         javax.imageio.ImageIO.write(pageImage, "png", baos);
-                        String ocrResult = ocrService.recognize(baos.toByteArray(), "png",
-                                options != null ? options.getOcrEngine() : null);
+                        // 诊断修复 E1（2026-11-29 生产三联缺陷）：DeepSeek-OCR 实际输出为 Markdown/LaTeX
+                        // 形态而非纯文本，入口统一归一化（仅 OCR 兜底链路；几何链路文字层无标记零影响）
+                        String ocrResult = stripOcrMarkdown(ocrService.recognize(baos.toByteArray(), "png",
+                                options != null ? options.getOcrEngine() : null));
                         if (ocrResult != null && !ocrResult.isBlank()) {
                             log.info("OCR fallback for page {}: {} chars", pageNum + 1, ocrResult.length());
                             List<PageLine> o = new ArrayList<>();
@@ -190,23 +219,37 @@ public class DocumentParserImpl implements DocumentParser {
             }
             stripRowHeaderFooters(geoRows, geoPageH);
             if (!ocrRows.isEmpty()) {
-                List<String> ocrTexts = new ArrayList<>();
-                List<Integer> ocrPageNums = new ArrayList<>();
-                for (Map.Entry<Integer, List<PageLine>> e : ocrRows.entrySet()) {
-                    ocrPageNums.add(e.getKey());
-                    ocrTexts.add(e.getValue().stream().map(PageLine::text).collect(Collectors.joining("\n")));
-                }
-                List<String> cleanedOcr = stripHeadersFooters(ocrTexts);
-                for (int i = 0; i < ocrPageNums.size(); i++) {
-                    List<PageLine> o = new ArrayList<>();
-                    int ln = 0;
-                    for (String l : cleanedOcr.get(i).split("\n")) {
-                        String tt = l.trim();
-                        if (!tt.isEmpty()) o.add(new PageLine(++ln * 100f, 80f, 0f, 1f, tt));
+                if (ocrRows.size() < 2) {
+                    // REQ-SC-C01：扫描页数 <2（跨页频次法不可用）→ 页眉脚位置兜底
+                    //（12%/87% 与几何链路 stripRowHeaderFooters/inRowEdgeZone 同源口径）
+                    for (Map.Entry<Integer, List<PageLine>> e : ocrRows.entrySet()) {
+                        e.setValue(stripOcrHeadersFootersFallback(e.getValue()));
                     }
-                    ocrRows.put(ocrPageNums.get(i), o);
+                } else {
+                    // REQ-SC-C02：≥2 页维持既有跨页频次法（位置兜底不启用）
+                    List<String> ocrTexts = new ArrayList<>();
+                    List<Integer> ocrPageNums = new ArrayList<>();
+                    for (Map.Entry<Integer, List<PageLine>> e : ocrRows.entrySet()) {
+                        ocrPageNums.add(e.getKey());
+                        ocrTexts.add(e.getValue().stream().map(PageLine::text).collect(Collectors.joining("\n")));
+                    }
+                    List<String> cleanedOcr = stripHeadersFooters(ocrTexts);
+                    for (int i = 0; i < ocrPageNums.size(); i++) {
+                        List<PageLine> o = new ArrayList<>();
+                        int ln = 0;
+                        for (String l : cleanedOcr.get(i).split("\n")) {
+                            String tt = l.trim();
+                            if (!tt.isEmpty()) o.add(new PageLine(++ln * 100f, 80f, 0f, 1f, tt));
+                        }
+                        ocrRows.put(ocrPageNums.get(i), o);
+                    }
                 }
             }
+
+            // REQ-SC-B05（批次 5 增量）：选择性跨页合并——页眉脚剥离先行后，前页末行无终结符且
+            // 后页首行非结构行时，后页前导行（至首个终结符行含、遇结构行即停）并入前页行列表
+            //（页号归前页）；其余保持页界。仅 OCR 行列表参与，几何链路零变更（REQ-SC-B04）
+            mergeOcrPagesAcrossPageBoundary(ocrRows);
 
             // 标题继承：每页第一个标题行，无则继承上一页（跨页章节延续）
             for (int pageNum = 0; pageNum < totalPages; pageNum++) {
@@ -244,6 +287,11 @@ public class DocumentParserImpl implements DocumentParser {
                     .nodes(pdfNodes)
                     .pages(totalPages)
                     .pageTitles(pageTitles)
+                    // REQ-SC-F03（批次 5 增量）：扫描页集合（1-based）——消费端对「表格分片 ×
+                    // 扫描页」打 OCR 低置信标记（kb_chunk.extraction_result，零 DDL）
+                    .ocrPageNumbers(ocrRows.isEmpty() ? null
+                            : ocrRows.keySet().stream().map(p -> p + 1)
+                                    .collect(java.util.stream.Collectors.toCollection(java.util.LinkedHashSet::new)))
                     .build();
         }
     }
@@ -386,6 +434,12 @@ public class DocumentParserImpl implements DocumentParser {
         if (rows == null || rows.isEmpty()) return nodes;
         List<PageLine> sorted = new ArrayList<>(rows);
         sorted.sort(java.util.Comparator.comparingDouble(PageLine::y));
+        if (!geometric) {
+            // scan-chunking REQ-SC-B01~B03：扫描页 OCR 链路（geometric=false，无真实坐标）先做页内
+            // 续行合并（段落重建：终结符收段/无终结符并入/连字符去连字符拼接），每个合并组成为
+            // 独立段落单元；几何链路（geometric=true）零变更（REQ-SC-B04，paraGap 口径不动）
+            sorted = joinOcrContinuationLines(sorted);
+        }
 
         List<Float> gaps = new ArrayList<>();
         for (int i = 1; i < sorted.size(); i++) {
@@ -415,9 +469,12 @@ public class DocumentParserImpl implements DocumentParser {
                 prevBottom = rowBottom;
                 continue;
             }
-            // 标题行判定须带几何/编号证据（isPdfTitleRow）：纯文本特征会把中文正文
-            // 的无标点换行行几乎全部判成标题 → 每行一个 HEADING 节点，段落粒度退化为行
-            boolean titleLike = !t.contains("\t") && isPdfTitleRow(row, medianH);
+            // 标题行判定须带几何/编号证据：纯文本特征会把中文正文的无标点换行行几乎全部
+            // 判成标题 → 每行一个 HEADING 节点，段落粒度退化为行。几何链路走 isPdfTitleRow
+            // （完整编号路径 + 行高几何证据）；OCR 链路走 isOcrTitleRow（诊断修复 E2：编号
+            // 白名单收窄，硬换行使「短行+编号」证据失效，第X条/单层枚举段首行一律按正文）
+            boolean titleLike = !t.contains("\t")
+                    && (geometric ? isPdfTitleRow(row, medianH) : isOcrTitleRow(row, medianH));
             boolean mdTable = t.startsWith("|");
             int tabCols = t.contains("\t") ? t.split("\t", -1).length : 0;
             boolean tabRow = tabCols >= 2;
@@ -489,6 +546,10 @@ public class DocumentParserImpl implements DocumentParser {
             }
             paraLines.add(t);
             prevBottom = rowBottom;
+            if (!geometric) {
+                // OCR 链路：每个合并组独立成段（续行合并后的一行 = 一个段落单元，REQ-SC-B01/B02）
+                flushParagraph(paraLines, nodes, pageNo);
+            }
         }
         flushParagraph(paraLines, nodes, pageNo);
         return nodes;
@@ -503,6 +564,237 @@ public class DocumentParserImpl implements DocumentParser {
                 .pageNumber(pageNo)
                 .build());
         paraLines.clear();
+    }
+
+    // ==================== 扫描件分片治理（scan-chunking）：OCR 续行合并 / 页眉脚位置兜底 ====================
+
+    /** 终结符宽集合（REQ-SC-B01）：中文句读终结符 + 西文句末标点（与 isPdfTitleLikeLine 标点集合同族） */
+    static final String SENTENCE_TERMINATORS = "。！？；…?!.";
+    /** 闭合引号/括号（REQ-SC-B01）：行尾为闭合符且前一字符为终结符时视为行完整 */
+    static final String CLOSING_QUOTES = "”'\"）)》〉」』】";
+    /** 英文跨行断词连字符（REQ-SC-B03）：行尾连字符去连字符无空格拼接 */
+    private static final String LINE_BREAK_HYPHENS = "-–—";
+
+    /** OCR 合成行 y 步长（parsePdf OCR 行构造同款 ++ln × 100f；跨页并入行 y 续前页重排用） */
+    private static final float OCR_SYNTHETIC_LINE_STEP = 100f;
+
+    /**
+     * OCR 续行合并状态机（scan-chunking REQ-SC-B01~B03，仅扫描页 OCR 链路 geometric=false）：
+     * 行尾无终结符（宽集合）并入页内下一行，直至遇到行完整的行或页尾；行尾连字符去连字符
+     * 无空格拼接；标题/表格结构行强制断段豁免（design 补充条款，防标题/表格被吞）。
+     * 合并仅在页内进行、不跨页（逐页独立调用）；合并组取首行合成位次（OCR 合成行无真实坐标）。
+     * 连接分隔符 joinSep（design 补充）：并入边界两侧均为 ASCII 字母/数字时补空格（英文行界
+     * 为词边界断行，需空格还原词间分隔），其余直拼（中文相邻）。
+     */
+    static List<PageLine> joinOcrContinuationLines(List<PageLine> rows) {
+        List<PageLine> out = new ArrayList<>();
+        if (rows == null || rows.isEmpty()) return out;
+        List<PageLine> sorted = new ArrayList<>(rows);
+        sorted.sort(java.util.Comparator.comparingDouble(PageLine::y));
+        // 页内行高中位数（OCR 合成行全等高 → isPdfTitleRow 的几何证据恒假，仅显式编号路径存活，spec #13②）
+        List<Float> heights = new ArrayList<>();
+        for (PageLine r : sorted) {
+            if (r.height() > 0) heights.add(r.height());
+        }
+        Collections.sort(heights);
+        float medianH = heights.isEmpty() ? 0f : heights.get(heights.size() / 2);
+
+        StringBuilder buf = null;
+        PageLine bufHead = null;
+        for (PageLine row : sorted) {
+            String t = row.text() == null ? "" : row.text().trim();
+            if (t.isEmpty()) continue;
+            // 结构行（design 补充）：标题行 / Markdown 表格行 / tab 列行不入合并，强制断段
+            // （诊断修复 E2：豁免判定同步切 isOcrTitleRow——假标题先被豁免出合并、再在主循环
+            // 坐实 HEADING 的正反馈回路必须两处同断；跨页合并共用同判据 isOcrStructuralRow）
+            if (isOcrStructuralRow(row, t, medianH)) {
+                if (buf != null) {
+                    out.add(mergedOcrLine(bufHead, buf.toString()));
+                    buf = null;
+                    bufHead = null;
+                }
+                out.add(row);
+                continue;
+            }
+            if (buf == null) {
+                buf = new StringBuilder(t);
+                bufHead = row;
+                continue;
+            }
+            String b = buf.toString();
+            char tail = b.charAt(b.length() - 1);
+            if (LINE_BREAK_HYPHENS.indexOf(tail) >= 0) {
+                // REQ-SC-B03：行尾连字符（英文跨行断词）→ 去连字符并与下一行无空格拼接（优先于 joinSep）
+                buf.setLength(buf.length() - 1);
+                buf.append(t);
+            } else if (endsWithSentenceTerminator(b)) {
+                // REQ-SC-B01：buf 行完整（终结符收段），下一行另起
+                out.add(mergedOcrLine(bufHead, b));
+                buf = new StringBuilder(t);
+                bufHead = row;
+            } else {
+                // REQ-SC-B02：行尾无终结符 → 并入下一行（joinSep：ASCII 字母/数字相邻补空格，其余直拼）
+                char head = t.charAt(0);
+                if (isAsciiLetterOrDigit(tail) && isAsciiLetterOrDigit(head)) buf.append(' ');
+                buf.append(t);
+            }
+        }
+        if (buf != null) {
+            out.add(mergedOcrLine(bufHead, buf.toString()));
+        }
+        return out;
+    }
+
+    /** 合并组合成行：取首行合成位次（OCR 合成行 y/height/x/width 无真实坐标语义） */
+    private static PageLine mergedOcrLine(PageLine head, String text) {
+        return new PageLine(head.y(), head.height(), head.x(), head.width(), text);
+    }
+
+    /**
+     * OCR 行结构行判定（标题豁免 / Markdown 表格行 / tab 列行）：续行合并豁免（REQ-SC-B02）与
+     * 选择性跨页合并（REQ-SC-B05）共用同判据——E2 纪律：豁免判定必须同源，防「豁免出合并 →
+     * 坐实标题」正反馈在跨页路径复活。
+     */
+    private static boolean isOcrStructuralRow(PageLine row, String t, float medianH) {
+        return isOcrTitleRow(row, medianH)
+                || t.startsWith("|")
+                || (t.contains("\t") && t.split("\t", -1).length >= 2);
+    }
+
+    /** 页内行高中位数（OCR 合成行全等高 → 几何标题证据恒假，仅编号白名单路径存活，spec #13②） */
+    private static float ocrMedianHeight(List<PageLine> rows) {
+        List<Float> heights = new ArrayList<>();
+        for (PageLine r : rows) {
+            if (r.height() > 0) heights.add(r.height());
+        }
+        Collections.sort(heights);
+        return heights.isEmpty() ? 0f : heights.get(heights.size() / 2);
+    }
+
+    /**
+     * 选择性跨页合并（scan-chunking REQ-SC-B05，2026-11-29 批次 5 增量）：在页眉脚剥离先行后、
+     * 页内续行合并前执行——前页最后一非空行无终结符（句子被页界切断）且后页首行非结构行时，
+     * 把后页前导行（至首个终结符行含、遇结构行即停）并入前页行列表，页号归前页（行进入前页
+     * 列表，装配时页号随前页）；其余情况保持页界（快照 #17 修订 #5 页内边界——误拼风险由
+     * 「结构行豁免 + 终结符边界」双重护栏兜住）。并入行 y 续前页合成序号重排（装配按 y 排序，
+     * 直接搬运会把跨页行排到页首）。仅 OCR 行列表参与（parsePdf 调用点），几何链路零变更。
+     */
+    static void mergeOcrPagesAcrossPageBoundary(Map<Integer, List<PageLine>> ocrRows) {
+        if (ocrRows == null || ocrRows.size() < 2) return;
+        List<Integer> order = new ArrayList<>(ocrRows.keySet());
+        Collections.sort(order);
+        int i = 0;
+        while (i < order.size() - 1) {
+            List<PageLine> prevRows = ocrRows.get(order.get(i));
+            List<PageLine> nextRows = ocrRows.get(order.get(i + 1));
+            if (prevRows.isEmpty() || nextRows.isEmpty()) {
+                i++;
+                continue;
+            }
+            PageLine last = lastNonEmptyRow(prevRows);
+            String lastText = last == null || last.text() == null ? "" : last.text().trim();
+            // 前页末行完整（终结符）/ 结构行（标题/表格）→ 页面非断句收尾，保持页界
+            //（结构行护栏：拉入行会落到结构行之后，语义错位且在页内合并中被结构行屏障隔断，白拼）
+            if (last == null || lastText.isEmpty()
+                    || endsWithSentenceTerminator(lastText)
+                    || isOcrStructuralRow(last, lastText, ocrMedianHeight(prevRows))) {
+                i++;
+                continue;
+            }
+            // 后页前导行收集：至首个终结符行含、遇结构行即停（结构行留在原页）
+            int take = 0;
+            float nextMedianH = ocrMedianHeight(nextRows);
+            for (PageLine r : nextRows) {
+                String t = r.text() == null ? "" : r.text().trim();
+                if (t.isEmpty()) {
+                    take++;
+                    continue;
+                }
+                if (isOcrStructuralRow(r, t, nextMedianH)) break;
+                take++;
+                if (endsWithSentenceTerminator(t)) break;
+            }
+            if (take == 0) {
+                i++;
+                continue;
+            }
+            // 并入前页：y 续前页末行合成序号重排（行号归前页 → 装配时页号随前页）
+            float baseY = prevRows.get(prevRows.size() - 1).y();
+            for (int k = 0; k < take; k++) {
+                PageLine r = nextRows.get(k);
+                prevRows.add(new PageLine(baseY + OCR_SYNTHETIC_LINE_STEP * (k + 1),
+                        r.height(), r.x(), r.width(), r.text()));
+            }
+            List<PageLine> rest = new ArrayList<>(nextRows.subList(take, nextRows.size()));
+            if (rest.isEmpty()) {
+                // 后页整页并入 → 页消失，prev 继续与更后页判定（不推进 i，循环至不再可并）
+                ocrRows.remove(order.get(i + 1));
+                order.remove(i + 1);
+            } else {
+                ocrRows.put(order.get(i + 1), rest);
+                i++;
+            }
+        }
+    }
+
+    /** 尾部向前找首个非空行（防御：清理链产出的行列表理论无空行，此处兜底） */
+    private static PageLine lastNonEmptyRow(List<PageLine> rows) {
+        for (int j = rows.size() - 1; j >= 0; j--) {
+            String t = rows.get(j).text() == null ? "" : rows.get(j).text().trim();
+            if (!t.isEmpty()) return rows.get(j);
+        }
+        return null;
+    }
+
+    /** 行完整判定（REQ-SC-B01）：行尾 ∈ 终结符宽集合，或行尾为闭合引号/括号且前一字符为终结符 */
+    static boolean endsWithSentenceTerminator(String s) {
+        if (s == null || s.isEmpty()) return false;
+        char last = s.charAt(s.length() - 1);
+        if (SENTENCE_TERMINATORS.indexOf(last) >= 0) return true;
+        if (CLOSING_QUOTES.indexOf(last) >= 0 && s.length() >= 2) {
+            return SENTENCE_TERMINATORS.indexOf(s.charAt(s.length() - 2)) >= 0;
+        }
+        return false;
+    }
+
+    private static boolean isAsciiLetterOrDigit(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    /**
+     * 扫描页 OCR 页眉脚位置兜底（scan-chunking REQ-SC-C01，仅 OCR 页数 &lt;2、跨页频次法不可用时启用）：
+     * 位置口径与几何链路 stripRowHeaderFooters/inRowEdgeZone 同源——行序首末 2 行 ∪ 行位比例
+     * 12% 顶带 / 87% 以下底带。带内剔除判据（design 补充）：页码行（isPageNumberLine 既有匹配器）
+     * + 无终结标点结尾且非显式编号标题行（标题保护）；带内有终结符正文行保留。
+     */
+    static List<PageLine> stripOcrHeadersFootersFallback(List<PageLine> rows) {
+        List<PageLine> kept = new ArrayList<>();
+        if (rows == null || rows.isEmpty()) return kept;
+        int n = rows.size();
+        for (int i = 0; i < n; i++) {
+            PageLine r = rows.get(i);
+            String t = r.text() == null ? "" : r.text().trim();
+            if (t.isEmpty()) continue;
+            if (!inOcrEdgeZone(i, n)) {
+                kept.add(r);
+                continue;
+            }
+            if (isPageNumberLine(t)) continue;
+            if (!endsWithSentenceTerminator(t) && !TITLE_NUMBERED_PATTERN.matcher(t).find()) continue;
+            kept.add(r);
+        }
+        return kept;
+    }
+
+    /**
+     * OCR 行序位置带（REQ-SC-C01，与几何链路 inRowEdgeZone 同源阈值）：
+     * 行序首末 2 行（stripRowHeaderFooters 同款行序口径）∪ 行位比例 (i+1)/n ≤ 12%（顶带）
+     * 或 i/n ≥ 87%（底带）。业界 5% 边缘带更激进（扫描书籍窄边距误删风险）不采（spec 约束）。
+     */
+    private static boolean inOcrEdgeZone(int i, int n) {
+        return i < 2 || i >= n - 2
+                || (double) (i + 1) / n <= 0.12
+                || (double) i / n >= 0.87;
     }
 
     /** tab 分隔行 → TABLE 节点（首行为表头）；少于「表头 + 1 数据行」返回 null */
@@ -649,12 +941,75 @@ public class DocumentParserImpl implements DocumentParser {
         return medianH > 0 && row.height() >= medianH * 1.12f;
     }
 
-    /** 标题级别：按编号深度推断（"1"→1、"2.1"→2、"2.1.1"→3，封顶 4；无编号默认 2） */
+    /** OCR 链路编号标题白名单（诊断修复 E2，2026-11-29 生产三联缺陷）：仅 章/节/篇/部分 与
+     *  多级阿拉伯编号（1.2 / 1.2.3）。第X条 段首行与 一、/1、 单层枚举是法规类正文常态——
+     *  OCR 硬换行使「短行+编号」证据失效（生产实证 20 页法规 5 个假标题），一律按正文处理；
+     *  几何链路有真实行几何证据，仍走完整 TITLE_NUMBERED_PATTERN。 */
+    private static final Pattern OCR_TITLE_NUMBERED = Pattern.compile(
+            "^\\s*(?:第[一二三四五六七八九十百\\d]+[章节篇部分]"
+                    + "|\\d{1,3}(?:\\.\\d{1,3}){1,})");
+
+    /** OCR 链路标题行判定：文本特征同 isPdfTitleLikeLine，编号证据用收窄白名单（见上注）。 */
+    public static boolean isOcrTitleRow(PageLine row, float medianH) {
+        String t = row.text() == null ? "" : row.text().trim();
+        if (!isPdfTitleLikeLine(t)) return false;
+        if (OCR_TITLE_NUMBERED.matcher(t).find()) return true;
+        return medianH > 0 && row.height() >= medianH * 1.12f;
+    }
+
+    /**
+     * OCR 输出归一化（诊断修复 E1，2026-11-29 生产三联缺陷；REQ-SC-E04 批次 5 增补多行形态）：
+     * DeepSeek-OCR 实际输出为 Markdown/LaTeX 形态而非纯文本，逐形态剥壳——
+     * <ol>
+     *   <li>行首 # 标题标记（## 第一章 → 第一章，恢复编号锚定；真标题不再漏判）</li>
+     *   <li>** 加粗标记（**第一条** → 第一条）</li>
+     *   <li>LaTeX 包裹解包：\text{—— 11 ——}→—— 11 ——、\(4.2\)→4.2、\[ - 2 - \]→- 2 -
+     *       （解包后的页码行落入头尾带，被既有 isPageNumberLine 剔除机制接住）</li>
+     *   <li>多行 LaTeX 数组形态（REQ-SC-E04，2026-11-29 鲜活农产品通知页 8 实证）：跨行
+     *       \[...\] 解包（DOTALL）、\begin{array}{...}/\end{array}/\hline 脚手架剥离、
+     *       \\ 行分隔转换行、LaTeX underline 包裹解包——跨行处理仅在文本出现
+     *       \begin{array} 或行首 \[ 时启用（保守门，防误伤普通文本）</li>
+     * </ol>
+     * 仅在 OCR 兜底入口调用；几何链路文字层无标记，零影响。
+     */
+    static String stripOcrMarkdown(String raw) {
+        if (raw == null || raw.isEmpty()) return raw;
+        String s = raw.replaceAll("(?m)^\\s*#{1,6}\\s+", "");
+        s = s.replace("**", "");
+        s = s.replaceAll("\\\\text\\{([^}]*)\\}", "$1");
+        s = s.replaceAll("\\\\\\((.+?)\\\\\\)", "$1");
+        s = s.replaceAll("\\\\\\[(.+?)\\\\\\]", "$1");
+        // REQ-SC-E04（批次 5 增量）：多行 LaTeX 数组形态——保守门（\begin{array} 出现或行首 \[）
+        if (OCR_ARRAY_BLOCK_GATE.matcher(s).find()) {
+            s = s.replaceAll("(?s)\\\\\\[(.+?)\\\\\\]", "$1");              // 跨行 \[...\] 解包（DOTALL）
+            s = s.replaceAll("\\\\begin\\{array\\}\\{[^}]*\\}", "");        // \begin{array}{列spec}（列spec 含 | 与嵌套无碍，[^}] 贪到首个 }）
+            s = s.replace("\\end{array}", "");
+            s = s.replace("\\hline", "");
+            s = s.replaceAll("\\\\\\\\", "\n");                             // \\ 行分隔 → 换行
+        }
+        s = s.replaceAll("\\\\underline\\{([^}]*)\\}", "$1");
+        return s;
+    }
+
+    /**
+     * 多行 LaTeX 数组保守门（REQ-SC-E04）：文本出现 \begin{array} 或行首 \[ 才启用跨行处理——
+     * 单行形态由上方既有正则先行解包，不受门控影响。
+     */
+    private static final Pattern OCR_ARRAY_BLOCK_GATE = Pattern.compile(
+            "(?m)^\\s*\\\\\\[|\\\\begin\\{array\\}");
+
+    /** 标题级别：按编号深度推断（"1"→1、"2.1"→2、"2.1.1"→3，封顶 4）；中文序号 章/篇/部分→1
+     *  （顶层兄弟）、节→2（章的子级）（诊断修复 E3：中文章节原先默认 2 且真标题漏判致无
+     *  level-1 锚，updateHeadingPathByText 的 size>=level 弹栈语义把后续同层章节全部挂到首个
+     *  元素之下——headingPath 世系塌陷）；条不进 OCR 标题路径（isOcrTitleRow），几何链路条款
+     *  标题维持默认 2（章 1 之下） */
     private int titleLevel(String t) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\\s*(\\d+(?:\\.\\d+)*)").matcher(t);
         if (m.find()) {
             return Math.min(4, m.group(1).split("\\.").length);
         }
+        if (t.matches("^\\s*第[一二三四五六七八九十百\\d]+[篇章部分].*")) return 1;
+        if (t.matches("^\\s*第[一二三四五六七八九十百\\d]+节.*")) return 2;
         return 2;
     }
 

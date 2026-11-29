@@ -28,6 +28,8 @@ import com.fastrag.module.knowledge.parser.ImageFilter;
 import com.fastrag.module.knowledge.parser.MediaExtractor;
 import com.fastrag.module.knowledge.parser.PageAnchor;
 import com.fastrag.module.knowledge.parser.PageAnchorEnricher;
+import com.fastrag.module.knowledge.parser.ParseAbortedException;
+import com.fastrag.module.knowledge.parser.ParseArtifactCache;
 import com.fastrag.module.knowledge.parser.ParseOptions;
 import com.fastrag.module.knowledge.service.OnlyOfficeService;
 import com.fastrag.module.knowledge.parser.ParseResult;
@@ -119,6 +121,8 @@ public class IngestionConsumer implements IngestionHandler {
     /** 惰性解析（ObjectProvider 打断 messagePublisher→consumer→onlyOffice→fileService 环，同 MessageProvider 惯例） */
     private final ObjectProvider<OnlyOfficeService> onlyOfficeServiceProvider;
     private final PageAnchorEnricher pageAnchorEnricher;
+    /** 解析产物缓存（IF-013，scan-chunking；MinIO 内容寻址旁路，故障降级为无缓存路径） */
+    private final ParseArtifactCache parseArtifactCache;
 
     private static final Set<String> AUDIO_EXTENSIONS = Set.of("mp3", "wav", "m4a", "aac", "ogg", "flac", "wma");
     private static final String NL = "\n";
@@ -180,14 +184,49 @@ public class IngestionConsumer implements IngestionHandler {
                     System.currentTimeMillis() - tStart, fileId, fileBytes.length);
 
             // 3. 解析文档（QA 和 chunk 模式都需要）
+            //    解析产物缓存（scan-chunking IF-013，REQ-SC-D02/D04）：白名单格式（pdf/video/audio）
+            //    按内容寻址键查询——命中跳过解析及其重成本子步骤（扫描页逐页 OCR/关键帧 OCR+ASR/
+            //    音频 ASR）直入分片；未命中解析后 best-effort 写缓存（REQ-SC-D04）。
+            //    load/store 契约恒不抛出，此处 try/catch 为旁路降级的双重防御（REQ-SC-D05 硬性：
+            //    任何缓存故障仅 warn 记账，摄入不得失败、中断或置错误终态）。
             long t1 = System.currentTimeMillis();
             updateStatus(fileId, "processing", 30, "parsing");
-            ParseResult parseResult = documentParser.parse(
-                    new ByteArrayInputStream(fileBytes), extension, strategyId, options);
-            log.info("[TIMING] parse complete: {} ms, segments={}, chars={}",
-                    System.currentTimeMillis() - t1,
-                    parseResult.getSegments() != null ? parseResult.getSegments().size() : 0,
-                    parseResult.getText() != null ? parseResult.getText().length() : 0);
+            ParseResult parseResult = null;
+            try {
+                parseResult = parseArtifactCache.load(fileBytes, options, strategyId, extension);
+            } catch (Exception e) {
+                log.warn("[ParseCache] load failed (non-blocking), fallback to full parse: {}", e.getMessage());
+            }
+            if (parseResult != null) {
+                log.info("[ParseCache] HIT for file={} (extension={}), skip parse (OCR/ASR not re-run), "
+                                + "segments={}, chars={}", fileId, extension,
+                        parseResult.getSegments() != null ? parseResult.getSegments().size() : 0,
+                        parseResult.getText() != null ? parseResult.getText().length() : 0);
+            } else {
+                // 僵尸止损第一阶段（ingest-resilience REQ-IR-C01）：软删谓词贯穿解析页循环
+                // （parsePdf 单页粒度检查——每页一次 PK 查询成本上界），命中抛 ParseAbortedException。
+                // catch 次序注意：ParseAbortedException 必须先于重试环 catch(Exception) 匹配，
+                // 故在 parse 调用点就地捕获——「已删除-跳过」终态收尾并直接 return（不重试）。
+                try {
+                    parseResult = documentParser.parse(
+                            new ByteArrayInputStream(fileBytes), extension, strategyId, options,
+                            () -> isFileDeleted(fileId));
+                } catch (ParseAbortedException pae) {
+                    log.info("File {} soft-deleted during parse, ingestion skipped (stop-loss): {}",
+                            fileId, pae.getMessage());
+                    markSkipped(fileId);
+                    return;
+                }
+                try {
+                    parseArtifactCache.store(fileBytes, options, strategyId, extension, parseResult);
+                } catch (Exception e) {
+                    log.warn("[ParseCache] store failed (non-blocking): {}", e.getMessage());
+                }
+                log.info("[TIMING] parse complete: {} ms, segments={}, chars={}",
+                        System.currentTimeMillis() - t1,
+                        parseResult.getSegments() != null ? parseResult.getSegments().size() : 0,
+                        parseResult.getText() != null ? parseResult.getText().length() : 0);
+            }
 
             // 判断是否为音频文件
             boolean isAudio = extension != null && AUDIO_EXTENSIONS.contains(extension.toLowerCase());
@@ -288,6 +327,34 @@ public class IngestionConsumer implements IngestionHandler {
                             "system", "success", null);
                 } catch (Exception ignored) {
                 }
+            }
+
+            // 4.2 OCR 表格低置信标记（scan-chunking REQ-SC-F03，2026-11-29 批次 5 增量）：
+            //     扫描页 OCR 的密集表格存在 VLM OCR 幻觉（information/信息填充行、跨语言乱入）——
+            //     治理裁决「接受现状 + 标记」：chunkType=table 且页码 ∈ 解析期扫描页集合的分片，
+            //     写 kb_chunk.extraction_result 既有列 JSON 标记 {"ocrTableLowConfidence":true}
+            //     （ChunkData.extractionResult 内存承载 → StorageServiceImpl 透传，零 DDL）；
+            //     不做通用垃圾行过滤/表格专用路由（快照 #15）。放在 4.1 之后：审查调整后的最终
+            //     分片才携带准确页码/类型。恒不抛出：任何异常仅 warn，不阻断摄入（conventions §3）。
+            try {
+                java.util.Set<Integer> ocrPages = parseResult.getOcrPageNumbers();
+                if (ocrPages != null && !ocrPages.isEmpty()) {
+                    int marked = 0;
+                    for (ChunkData c : chunks) {
+                        if ("table".equals(c.getChunkType()) && c.getPageNumber() != null
+                                && ocrPages.contains(c.getPageNumber())) {
+                            c.setExtractionResult("{\"ocrTableLowConfidence\":true}");
+                            marked++;
+                        }
+                    }
+                    if (marked > 0) {
+                        log.info("[OcrTable] marked {} table chunk(s) from OCR pages as low-confidence: file={}",
+                                marked, fileId);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("[OcrTable] low-confidence marking failed (non-blocking): file={}, {}",
+                        fileId, e.getMessage());
             }
 
                 // 4.5 音频切片：按 ASR 时间戳切割音频并上传到 MinIO
@@ -539,6 +606,16 @@ public class IngestionConsumer implements IngestionHandler {
                 // 5. 存储切片（含 Embedding + MySQL + Milvus；父子切片策略启用父分片聚合）
                 long t3 = System.currentTimeMillis();
                 updateStatus(fileId, "processing", 80, "storing");
+
+                // 僵尸止损第二阶段（ingest-resilience REQ-IR-C02）：存储前 deleted_at 二次检查——
+                // 软删发生在解析后/存储前时跳过存储，chunks/向量/图谱零写入（非 PDF 格式无页循环，
+                // 本检查点为唯一止损面）。C03：同样以「已删除-跳过」非错误终态收尾。
+                if (isFileDeleted(fileId)) {
+                    log.info("File {} soft-deleted before storage, ingestion skipped (stop-loss)", fileId);
+                    markSkipped(fileId);
+                    return;
+                }
+
                 if (childChunkLength > 0) {
                     storageService.storeChunks(kbId, fileId, chunks, childChunkLength, maxParentLength, parentAggLevel);
                 } else {
@@ -841,6 +918,35 @@ public class IngestionConsumer implements IngestionHandler {
         } catch (Exception e) {
             log.error("Failed to update file status: {}", fileId, e);
         }
+    }
+
+    /**
+     * 软删止损谓词（ingest-resilience REQ-IR-C01/C02）：deleted_at 非空（或行已物理删除）= 已删，
+     * 与起跑检查（{@code handleIngestion} 幂等检查）同一软删口径。每次调用一次 PK 查询——
+     * 单页粒度止损的成本上限。检查自身故障（DB 抖动）按未命中处理继续摄取
+     * （conventions.md §3 降级范式）——止损检查永不成为摄取故障源，catch 内 warn 记账。
+     */
+    private boolean isFileDeleted(String fileId) {
+        try {
+            KbFile f = fileMapper.selectById(fileId);
+            return f == null || f.getDeletedAt() != null;
+        } catch (Exception e) {
+            log.warn("Soft-delete stop-loss check failed, treat as not deleted and continue: file={}, {}",
+                    fileId, e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * 「已删除-跳过」终态（ingest-resilience REQ-IR-C03）：止损命中属预期竞态非故障——
+     * status=skipped 非错误族收尾（kb_file.status 自由字符串列新增字面值，零 DDL），
+     * 不置 failed、不记 file_processing_failed 操作日志、不发失败通知、不触发图谱/QA 后续，
+     * 仅 INFO 记账；processing-status 轮询可见（文件行已软删不出现在前端列表）。
+     */
+    private void markSkipped(String fileId) {
+        updateStatus(fileId, "skipped", 0, "file deleted, ingestion skipped");
+        log.info("File {} marked skipped (file deleted, ingestion stop-loss): no chunks stored, "
+                + "no failure log/notification", fileId);
     }
 
     /**
