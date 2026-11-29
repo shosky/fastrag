@@ -8,14 +8,20 @@ updated: 2026-11-19
 satisfies: [SPEC-WIDGET, SPEC-PARSE-STRATEGY, SPEC-SOURCE-PREVIEW]
 decisions: [ADR-0010-WIDGET-TOOL-CHANNEL-SNAPSHOT-PROTOCOL, ADR-0012-EXCEL-ROW-SLICE-AT-PARSE, ADR-0013-DOCX-CONVERSION-PAGE-BORROWING]
 declares: [ERR-WG-SCHEMA-INVALID, ERR-WG-NOT-IN-BINDING, ERR-WG-BOUND-DELETE, ERR-WG-OVERSIZE, ERR-WG-ACTION-OVERSIZE, ERR-WG-BINDING-LIMIT, ERR-PS-EXT-DOMAIN, ERR-PS-HEADER-RANGE, ERR-PS-SLICE-START, ERR-PS-ROWS-PER-SLICE]
-hash: "550ebc5fd014"
-summaryHash: "550ebc5fd014"
+hash: "6791fe14d2f3"
+summaryHash: "6791fe14d2f3"
 ---
 
 # API Contract — FastRAG
 
-**Version:** v1.3.0  **Source:** `docs/spec/widget.md` + `modules/widget.md`（Widget 域）；`docs/spec/parse-strategy.md` §4.8 + `modules/parse-strategy.md`（解析策略 excel_row 增量域，API-013~015）；`modules/chunk-management.md`（分片管理域，API-016~022）；`docs/spec/source-preview.md` + `modules/source-preview.md`（来源预览域，v1.3.0——**零新端点**，仅 API-018 页码语义标注，ADR-0013）
-**Compatibility:** Widget 域全部为新增面；v1.1.0 追加解析策略保存端点的 excel_row 校验契约（存量 CRUD 面早在 v1.0 前存在，本文仅登记 excel_row 增量拒绝面）；v1.2.0 登记分片管理 CRUD 七端点（存量面补登记，行为以 modules/chunk-management.md 契约为准）；v1.3.0 来源预览链零新端点——API-018 追加 pageNumber/pageRange 语义不变量（纯标注，响应结构零变化）；后续只增不改（字段退役走硬删除 + 版本主位递增）
+**Version:** v1.4.0
+**Source:**
+- Widget 域：`docs/spec/widget.md` + `modules/widget.md`
+- 解析策略 excel_row 增量域（API-013~015）：`docs/spec/parse-strategy.md` §4.8 + `modules/parse-strategy.md`
+- 分片管理域（API-016~022）：`modules/chunk-management.md`
+- 来源预览域 v1.3.0（**零新端点**，仅 API-018 页码语义标注，ADR-0013）：`docs/spec/source-preview.md` + `modules/source-preview.md`
+- 摄取编排韧性域 v1.4.0（**零新端点**，仅 API-015 受理语义标注，ADR-0015）：`docs/spec/ingest-resilience.md` + `modules/ingest-resilience.md`
+**Compatibility:** Widget 域全部为新增面；v1.1.0 追加解析策略保存端点的 excel_row 校验契约（存量 CRUD 面早在 v1.0 前存在，本文仅登记 excel_row 增量拒绝面）；v1.2.0 登记分片管理 CRUD 七端点（存量面补登记，行为以 modules/chunk-management.md 契约为准）；v1.3.0 来源预览链零新端点——API-018 追加 pageNumber/pageRange 语义不变量（纯标注，响应结构零变化）；v1.4.0 摄取编排韧性链零新端点——API-015 追加 MQ 不可达兜底受理语义标注（纯标注，响应结构与状态机零变化）；后续只增不改（字段退役走硬删除 + 版本主位递增）
 **Wire 约定:** 全部 HTTP 端点返回统一包装 `ApiResponse{code:int, data:T, message:string}`——**code=200 成功**，业务错误 = HTTP 200 + 非 200 code（400 校验 / 403 越权 / 404 不存在 / 409 冲突）；`401` 保留给鉴权失效。SSE 端点响应流为 `text/event-stream`，事件词汇见 API-011/012。
 
 ## 共享类型 {#shared-types}
@@ -503,6 +509,7 @@ interface ParseStrategySaveRequest {
 - `404` — trigger: 文件不存在；recovery: 返回文件列表。
 
 **Producer constraints:** 保存与重切原子完成，无「已保存未重切」中间态（REQ-E04）；同文件重复保存为 upsert（REQ-D01）。
+**受理语义标注（v1.4.0，摄取编排韧性链，纯标注响应结构零变化）：** MQ 不可达期重切的 sync 兜底由请求线程内联执行改为后台执行器卸载——本端点返回语义从「返回即重切完成」收窄为「返回即受理」，触发原子性保持（ADR-0015-INGEST-ACCEPTED-SEMANTICS 收窄 REQ-E04「原子完成」的执行形态，绑定 ⟺ 重切一致不变式不变）；重切进度经既有文件处理状态端点轮询跟进（响应结构零变化）；MQ 健康路径返回语义零变化。
 **Invariants:**
 - 文件级策略不入管理列表、不参与自动匹配、随文件删除级联清理（REQ-D01、REQ-C02）
 
