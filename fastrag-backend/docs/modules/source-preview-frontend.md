@@ -8,8 +8,8 @@ status: draft
 updated: 2026-11-19
 satisfies: [SPEC-SOURCE-PREVIEW-FRONTEND]
 decisions: []  # 高亮通道为 spike 实证裁决（非 ADR 级）：宿主 SearchAndHighlight 0 命中、Builder API 未打包 → 插件下行通道
-hash: "9321f60eef46"
-summaryHash: "9321f60eef46"
+hash: "eddb13545972"
+summaryHash: "eddb13545972"
 ---
 
 ## 职责 {#responsibility}
