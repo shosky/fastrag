@@ -213,7 +213,12 @@ export async function saveFileStrategy(
     llmModel?: string
   },
 ) {
-  return request.post(`/kb/${kbId}/files/${fileId}/strategy`, data)
+  return request.post(`/kb/${kbId}/files/${fileId}/strategy`, data, {
+    // 保存即重分片（ADR-0001 原子语义）：MQ 不可达时后端 sync 兜底在请求线程内联跑全量
+    // 摄取（扫描件 20 页 OCR 实测 ~67s = 21s MQ 连接检查 + 46s 解析），全局 30s 会误杀
+    // timeout——后端实际仍在继续，与 ai-chunk-preview/apply 同款放宽
+    timeout: 300_000,
+  })
 }
 
 export async function downloadFile(kbId: string, fileId: string) {
