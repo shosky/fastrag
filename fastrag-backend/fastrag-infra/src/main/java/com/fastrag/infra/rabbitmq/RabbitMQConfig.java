@@ -27,6 +27,10 @@ import org.springframework.amqp.support.converter.Jackson2JsonMessageConverter;
 import org.springframework.amqp.support.converter.MessageConverter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
 
 @Configuration
 public class RabbitMQConfig {
@@ -35,6 +39,9 @@ public class RabbitMQConfig {
     public static final String GRAPH_BUILD_QUEUE = "fastrag.graph-build.queue";
     public static final String QA_GENERATION_QUEUE = "fastrag.qa-generation.queue";
     public static final String DIRECT_EXCHANGE = "fastrag.direct";
+
+    /** 摄取兜底执行器 bean 名（显式限定——生产多 TaskExecutor 并存，注入侧必须 @Qualifier 防歧义） */
+    public static final String INGESTION_FALLBACK_EXECUTOR_BEAN = "ingestionFallbackExecutor";
 
     @Bean
     public TopicExchange fastragExchange() {
@@ -81,5 +88,47 @@ public class RabbitMQConfig {
         RabbitTemplate template = new RabbitTemplate(connectionFactory);
         template.setMessageConverter(messageConverter);
         return template;
+    }
+
+    /**
+     * 摄取兜底执行器（ingest-resilience REQ-IR-B01/B02，ADR-0015-INGEST-ACCEPTED-SEMANTICS）：
+     * MQ 不可达时 {@link MessagePublisher#publishIngestion} 将兜底摄取提交此执行器异步执行，
+     * 触发接口立即返回受理语义（受理返回 ≠ 处理完成，进度经既有 processing-status 端点轮询跟进）。
+     *
+     * <p>显式限定 bean 名：生产环境多 TaskExecutor 并存（fastrag-agent agentTaskExecutor +
+     * Spring Boot 默认 applicationTaskExecutor/taskScheduler，AnnotationAsyncExecutionInterceptor
+     * 歧义警告实证）——任何执行器注入必须 @Qualifier，不得依赖 @Async 默认解析。</p>
+     *
+     * <p>core=1/max=2/queue=8：MQ 不可达期监听容器停摆，此执行器是唯一摄取 worker（无消费侧竞争），
+     * 容量对齐该现实；拒绝策略 {@link CallerRunsOrThrowOnShutdownPolicy}——饱和回退调用线程内联
+     * 执行（B02 不丢任务降级面，受理侧恒不落错误终态，ADR-0015 裁决）。</p>
+     */
+    @Bean(name = INGESTION_FALLBACK_EXECUTOR_BEAN)
+    public ThreadPoolTaskExecutor ingestionFallbackExecutor() {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(2);
+        executor.setQueueCapacity(8);
+        executor.setThreadNamePrefix("ingest-fallback-");
+        executor.setRejectedExecutionHandler(new CallerRunsOrThrowOnShutdownPolicy());
+        return executor;
+    }
+
+    /**
+     * CallerRunsPolicy 的 shutdown 修补版（REQ-IR-B02 不丢任务不变量）：饱和时与原生
+     * CallerRunsPolicy 观测面完全一致——回退调用线程内联执行；executor shutdown 时 JDK 原生
+     * CallerRunsPolicy 契约为「静默丢弃」（任务无声丢失，违反 B02），此处改抛
+     * {@link RejectedExecutionException}，由提交侧（MessagePublisher.offloadIngestion 的
+     * catch(RejectedExecutionException)）回退内联——两种拒绝同径收口、任务恒不丢。
+     */
+    static final class CallerRunsOrThrowOnShutdownPolicy extends ThreadPoolExecutor.CallerRunsPolicy {
+
+        @Override
+        public void rejectedExecution(Runnable r, ThreadPoolExecutor e) {
+            if (e.isShutdown()) {
+                throw new RejectedExecutionException("ingestionFallbackExecutor has been shutdown");
+            }
+            super.rejectedExecution(r, e);
+        }
     }
 }

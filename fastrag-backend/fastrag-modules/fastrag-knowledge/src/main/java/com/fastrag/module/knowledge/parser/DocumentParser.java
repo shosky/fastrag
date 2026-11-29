@@ -3,6 +3,7 @@ package com.fastrag.module.knowledge.parser;
 import com.fastrag.module.knowledge.entity.KbParseStrategy;
 
 import java.io.InputStream;
+import java.util.function.BooleanSupplier;
 
 /**
  * 文档解析器接口。
@@ -24,4 +25,19 @@ public interface DocumentParser {
      * 按显式策略对象解析（预览场景：临时构造的策略对象，未落库，含自定义解析方式与 advanced 配置）。
      */
     ParseResult parse(InputStream fileStream, String extension, KbParseStrategy strategy, ParseOptions options);
+
+    /**
+     * 带中止信号的解析（ingest-resilience 僵尸止损 REQ-IR-C01，接口兼容增补而非新缝）。
+     *
+     * <p>{@code abortSignal} 在解析重成本页循环（parsePdf 扫描页逐页 OCR）内单页粒度调用——
+     * 每页一次 PK 查询成本上界；命中抛 {@link ParseAbortedException} 中止后续页处理
+     * （生产实证软删后 ~19 页 OCR 白烧 → ≤1 页止损）。{@code null} = 现状行为（不检查）。</p>
+     *
+     * <p>default 委托既有 4 参 overload（忽略中止信号）——既有实现与调用方零波及；
+     * {@code DocumentParserImpl} 覆盖本方法以真正贯穿页循环。</p>
+     */
+    default ParseResult parse(InputStream fileStream, String extension, String strategyId,
+                              ParseOptions options, BooleanSupplier abortSignal) {
+        return parse(fileStream, extension, strategyId, options);
+    }
 }

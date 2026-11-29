@@ -33,6 +33,10 @@ spring:
     username: ${RABBITMQ_USER:fastrag}
     password: ${RABBITMQ_PASS:fastrag123}
     virtual-host: /
+    # REQ-IR-A01（2026-11-29 生产实证：MQ 地址不可达时 SYN 无应答挂满系统级 TCP 超时 21s）：
+    # 连接建立 3s 超时快速失败——Spring Boot RabbitProperties 直通底层 client ConnectionFactory，
+    # 发布侧连接检查（isRabbitMqAvailable）与监听容器连接建立/重连同受益；MQ 健康(常规)路径零影响
+    connection-timeout: 3000
     listener:
       simple:
         acknowledge-mode: auto
