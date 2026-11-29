@@ -54,3 +54,6 @@ fastrag-frontend/pnpm-workspace.yaml
 
 # minio 本地重建镜像的二进制本体（110MB，构建前放入 docker/minio/；Dockerfile 入库）
 docker/minio/minio
+
+# IDD 会话工作态（handoff/verify 归档，不入库）
+fastrag-backend/.idd/
