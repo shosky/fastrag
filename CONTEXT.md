@@ -251,6 +251,67 @@
 14. ADR 提名（批次 5）：「docx 转换借页」提名 ADR（摄入管线新增 OO 容器运行时耦合，跨 file-ingestion 域影响 + 存量数据形成后难回退，符合 ADR 三条件）；高亮通道 spike 裁决结果写入 design 文档不单独 ADR；UI 层决策（只读语义/抽屉收编）可逆不 ADR。
 15. 范围外清单（批次 5）：① 预览面板内编辑（纯只读，#10，面板不设「去编辑」入口）；② mammoth/xlsx/pptx-preview 降级渲染（#9）；③ PDF 文本搜索高亮（升级项）；④ 按条目分色高亮（升级项，挂插件下行通道成立后）；⑤ 存量文件页码回填（#4）；⑥ runtime.vue 接入（#12，登记后续）；⑦ 会话分享/协作预览权限（本项目无会话分享，不存在该面）；⑧ 高亮锚定持久化（每次预览现拉，不做缓存表）。
 
+## 扫描件分片术语（2026-11-27 扫描件分片治理特性，idd-grill 批次 1 起）
+
+**扫描件分片治理（Scan Chunking）** — 摄入管线对扫描件 PDF 分片质量的治理特性族：嵌入底图跳过（消除双重入库）、OCR 续行合并（段落重建）、扫描页页眉脚位置兜底、解析产物缓存（分片调优免重跑 OCR）。Avoid: AI分片（交互式加工工作流，另一物）、解析策略（parse-strategy，策略定义/绑定域）、重新分片（Re-chunk，按策略重跑流水线的既有动作，本链是其受益者）。
+
+**扫描底图（Scan Base Image）** — 嵌入 PDF 且渲染覆盖 ≥85% 页面面积的整页图像：纯扫描件的底版或「OCR 识别 PDF」的图像层。底图跳过的唯一判据；Avoid: 扫描页（页级字符 <50 走整页 OCR 兜底的页，判定标准是文字量非图像面积）、内容插图（<85% 覆盖率的真实内容图，照常提取）。
+
+**双重入库（Double Ingestion）** — 纯扫描件同一页正文以「页 OCR 文本分片 + 嵌入底图 OCR 图片分片」两份近似文本入库的缺陷（本链修复对象，底图跳过生效即消除）。Avoid: 图片分片（真实内容图 + OCR 图注的正当分片类型）、频次去重（ImageDedup，同图多次出现的模板过滤，另一机制）。
+
+**续行合并（Line Joining）** — OCR 文本行尾无终结标点时并入下一行的段落重建启发式（业界 Docling 同款），仅扫描页 OCR 链路（geometric=false）生效，页内合并天然免疫跨页误吞。Avoid: 间距分段（几何链路 geometric=true 的段落判定，坐标驱动）、语义断句（semanticChunk，向量相似度断点）。
+
+**解析产物缓存（Parse Artifact Cache）** — 按文件内容等键控持久化 ParseResult 中间产物（节点/分段/图片/页信息），分片/embedding 参数调优与重分片命中缓存时免重跑解析与 OCR 的机制。Avoid: 分片缓存（缓存对象是解析产物不是分片结果）、OCR 结果缓存（粒度更细，按图缓存 OCR 文本，非本链形态）。
+
+### 扫描件分片治理决策快照（idd-grill 2026-11-27，批次滚动，供 /idd-spec 消费）
+
+1. 立项形态（批次 1）：**第 24 项特性，链名 `scan-chunking`（扫描件分片治理）**，后端单链；与 file-ingestion 的边界在 spec Out of Scope 声明——解析/提取/归并既有实现归 file-ingestion，本链只声明底图跳过、续行合并、页眉脚兜底、解析产物缓存四项新行为及降级语义。
+2. 范围（批次 1）：四项全入本链——①扫描底图跳过（双重入库修复）②OCR 续行合并 ③扫描页页眉脚位置兜底 ④解析产物缓存（覆盖「缓存独立立项」建议，用户裁决纳入）；超长表格行组切分+表头重复**已实现**（ChunkingServiceImpl.handleAtomicOverflow/splitTableByRow，excel_row 豁免）剔除；多栏阅读顺序/bbox 溯源/形近字规则库登记后续（范围外，批次 4 收口）。
+3. 底图跳过规则（批次 1）：**纯覆盖率阈值 ≥85% 页面面积**，不依赖页 OCR 兜底状态——同时覆盖纯扫描件与「OCR 识别 PDF」（整页图+文字层混合体，页字符 ≥50 不触发页 OCR 但底图 OCR 仍重复）；阈值与 ai-chunking REQ-D01② 同口径（spec 阶段核实：扫描底图跳过在原件 ② 区域内内容图片路径，非 ③）；落点 MediaExtractor.extractPdfImages 过滤链。
+4. 存量口径（批次 1）：不回填，新摄入与重新分片生效（source-preview REQ-B06 同款惯例）；零迁移成本，重分片是用户显式动作。
+5. 续行合并生效范围（批次 2，代裁——用户未应答，可推翻）：仅扫描页 OCR 链路（geometric=false）；几何链路已有间距分段（paraGap，DocumentParserImpl.java:425-426），双链路同开会双口径冲突且需全量回归既有 254 用例基线，收益存疑。
+6. 终结符口径（批次 2，代裁）：宽集合——行尾字符 ∈ 。！？；…（含西文 ?!.）判定行完整；「闭合引号/括号且前一字符为终结符」同判；行尾连字符（英文跨行）去连字符合并。与 isPdfTitleLikeLine 既有标点集合同族（DocumentParserImpl.java:622-623），Docling 同款思路。
+7. 页眉脚位置兜底（批次 2，代裁）：复用几何链路 12%/87% 阈值（DocumentParserImpl.java:370），仅 OCR 链路跨页频次法不可用（页数 <2，stripHeadersFooters n<2 跳过实证）时启用——不改变多页既有行为；业界 5% 边缘带更激进（扫描书籍窄边距误删风险）不采。
+8. 扫描页无编号视觉标题漏判（批次 2 新发现，代裁）：登记范围外——OCR 合成行全等高 → isPdfTitleRow 几何证据（行高 ≥ 中位×1.12）恒假，仅显式编号路径存活（DocumentParserImpl.java:645-650）；视觉标题推断依赖版面感知 OCR 输出（字号/块结构），与多栏阅读顺序同源依赖，一并登记后续升级。文本启发式放宽不采（isPdfTitleRow 注释明令避免的误判源，DocumentParserImpl.java:641-644〔spec 阶段核实行号〕）。
+9. 缓存存储介质（批次 3，代裁）：MinIO 对象存储——零 DDL（不触 schema 双处同步红线），对齐 uploads/images/segments 既有对象模式；MySQL 新表（DDL 成本+MB 级 JSON 行体不友好）与本地盘（多实例不一致）不采。
+10. 缓存格式范围（批次 3，代裁）：重解析格式白名单 `pdf / video / audio`——扫描页逐页 OCR、关键帧 OCR+ASR、音频 ASR 是重成本所在；docx/pptx 解析快且 ParseResult.images 携带二进制字节（序列化膨胀/旁路复杂度），不缓存。video ParseResult 仅 segments 文本（时间戳+联合文本），缓存命中后音频切片步（4.5）按时间戳从原文件切，无缓存外依赖。
+11. 缓存键构成（批次 3，代裁）：SHA256(文件字节) + ParseOptions 规范化序列化（八字段全量，ParseOptions.java:22-36〔spec 阶段核实行号〕）+ 策略解析侧字段（llmModel）——parse 消费 ocrEngine（DocumentParserImpl.java:164-165）与 llmModel（:237-239），参数不进键则换引擎/换增强模型后命中错配产物（REQ-B02 快照重试场景）。
+12. 缓存降级与生命周期（批次 3，代裁）：旁路语义——命中跳过 parse 直入分片；未命中解析后 best-effort 写缓存，写失败 warn 不阻断（全仓降级范式，conventions §3）；replaceOriginalFile 内容变→hash 变自然失效；文件删除 best-effort 清理缓存对象，孤儿对象登记后续。硬依赖不可采（违反「外部调用失败不阻断主流程」）。
+13. 范围外清单（批次 4，代裁；供 spec Out of Scope）：① 多栏阅读顺序还原（依赖版面感知解析升级）；② 扫描页无编号视觉标题推断（#8 同源依赖）；③ bbox 坐标级溯源（页级溯源已达标 + 文本搜索高亮在位）；④ 形近字规则库/置信度路由（VLM OCR 下低优先）；⑤ 存量回填（#4 已决不回填）。
+14. ADR 提名（批次 4，代裁）：「解析产物缓存」一篇 ADR——缓存对象格式/键语义存量形成后改键需迁移（难回退）+ 旁路改变重分片语义（surprising）+ 介质/白名单选型（trade-off），符合 ADR 三条件；底图跳过/续行合并/页眉脚兜底均规则可逆，写 design 不单独 ADR（source-preview #14 先例）。
+15. 表格幻觉治理（批次 5，2026-11-29 第二份真件证据）：接受现状——密集表格页 VLM OCR 幻觉（information/信息 填充行、跨语言乱入）属 DeepSeek-OCR 能力边界；不做通用垃圾行过滤（误伤真实品种名 Filipino蕉/geven豆），不做表格专用引擎路由（挂版面感知专项）；表格分片打低置信标记（oocrSource 元数据）。
+16. E1 增量（批次 5）：多行 LaTeX array 形态（\[\begin{array}...\] 跨行解包 + \begin{array}/\end{array}/\hline 剥离 + \\ 行分隔转换行）并入 stripOcrMarkdown——现有单行 \[...\] 正则不命中页 8 实证形态。
+17. 跨页合并放宽（批次 5）：**选择性跨页合并**——前页末合并组无终结符 且 后页首行非结构行 → 拼接（页眉脚已先剥离，误拼风险低）；修订快照 #5「页内不跨页」边界（两份法规文体育页界断句实证：依法负责或/者参与、应当/在收到、机构/构应当）。
+18. preview 接入 IF-013（批次 5）：previewChunks 走解析产物缓存（同参数命中省重复 OCR，生产实证双跑）；注意键含 ParseOptions——preview 须使用文件绑定策略的 options 才与摄取同键（观测到的双跑 engine default/deepseek 异键属正确 miss）；缓存观测性随批修正（miss 文案区分「对象不存在」与真故障 + store 成功 INFO——两轮 run 均无法从日志确认 store 成功）。
+
+## 摄取编排韧性术语（2026-11-29 第 25 项特性 ingest-resilience，idd-grill 批次 1 起）
+
+**摄取编排韧性（Ingest Resilience）** — RabbitMQ 不可达/抖动场景下摄取管线的编排韧性：连接检查快速失败、sync 兜底异步卸载、软删除在途任务止损。Avoid: 消息可靠性（MQ 持久化/确认机制，另一面）、限流背压、解析产物缓存（scan-chunking 域）。
+
+**僵尸摄取（Zombie Ingestion）** — 文件软删除/删除后仍在途执行的摄取任务（OCR/ASR 白烧），消费端起跑检查只拦新消息不取消在途。Avoid: 双重入库（scan-chunking 域，另一缺陷）。
+
+**受理语义（Accepted Semantics）** — 触发接口立即返回「已受理、后台处理」的契约语义（相对「返回即完成」的完成语义）；前端以 processing-status 轮询跟进。
+
+### 摄取编排韧性决策快照（idd-grill 2026-11-29，批次 1，供 /idd-spec 消费）
+
+1. 立项形态（批次 1）：**第 25 项特性，链名 `ingest-resilience`（摄取编排韧性）**，后端单链（落 infra rabbitmq 配置 + file-ingestion 消费/编排宿主），快链规格（三项均小行为）；触发背景：2026-11-29 生产实证 MQ 不可达期 POST /strategy 67s（21s 连接检查 + 46s 内联摄取）超前端 30s 超时——MQ 修复后兜底不触发，但抖动期重现 + 僵尸摄取与 MQ 无关恒在。
+2. MQ 连接检查快速失败（批次 1）：`spring.rabbitmq.connection-timeout=3s` 一行配置——isRabbitMqAvailable 检查（生产实证 21s SYN 超时）与监听容器重连循环同受益，健康 MQ 零影响。
+3. sync 兜底卸载（批次 1）：兜底摄取提交执行器、触发接口立即返回**受理语义**（前端 processing-status 轮询惯例已有）；**ADR-0001「原子完成」→「原子受理」语义变更**——需 ADR-0015 或 ADR-0001 增补，design 阶段裁。
+4. 僵尸摄取止损（批次 1）：**分阶段 deleted_at 检查**——解析页循环与存储前各查一次（单页粒度止损），不引入文件级取消令牌（重量级）。
+5. 范围外（批次 1）：消息可靠性机制（持久化/确认/死信）、限流背压、MQ 高可用——均非本链面。
+
+## 表格整片阈值术语（2026-11-29 chunk-management 增量，idd-grill 批次 1 起）
+
+**表格整片阈值（Table Keep-Whole Threshold）** — tableKeepWholeChars 配置：TABLE 原子单元 ≤ 阈值时整片保留（不受 chunkLength 约束），> 阈值维持行组切+表头复制。Avoid: 嵌入窗口感知（v1 未做）、excel_row 切片（ADR-0012 既有域）、解析产物缓存（scan-chunking 域）。
+
+### 表格整片阈值决策快照（idd-grill 2026-11-29，批次 1，供 chunk-management spec 增补消费）
+
+1. 立项形态（批次 1）：**chunk-management 链增补 REQ-CT-***（域归属：分片算法本体，file-ingestion spec 明文；ADR-0012 excel_row/REQ-H08 增量先例，链状态回拨一格走增补）；触发证据：两份法规真件附件对照表（1~3K 字符）被 chunkLength=512 劈碎——表头复制维持列语义但行组碎片化，整表检索语义优于行组（品种↔别名映射需跨行对照）。
+2. 阈值语义（批次 1）：**固定可配 tableKeepWholeChars=5000 默认**（ParseStrategyConfig.advanced JSON 增一字段，零 DDL）；嵌入窗口感知 v1 不做（分片服务无 kbId/模型上下文，跨层耦合），约束注明「绑定小窗口嵌入模型须同步调低该值」；bge-m3 8192 token 下 5000 字 ≈ 4-5K token 余量充足。
+3. 策略覆盖（批次 1）：rule_fixed/structure_aware/parent_child 全适用（阈值变更在 parent_child 下自动达成「子片=整表 ≤5000」）；excel_row 豁免维持（ADR-0012 切片自包含）；>5000 表维持 splitTableByRow 行组切+表头复制（既有机制）。
+4. parent_child >5000 聚合（批次 1）：**登记后续**——子行组+父整表双粒度需扩展 ParentChunkAssembler 映射语义；样本中最大表 ~3K 未触发。
+5. 关联独立诊断（批次 1）：chunk_13 型巨型文本未切（菜头×500，~15KB 单片违反 chunkLength=512）→ **独立 /idd-diagnose**（与本 REQ 同文件不同行为面：文本切分保守保留 vs 表格策略）。
+
 ## 技术术语
 
 **SSE（Server-Sent Events）** — 服务端推送事件流，用于 LLM 流式输出和 Agent 实时响应。

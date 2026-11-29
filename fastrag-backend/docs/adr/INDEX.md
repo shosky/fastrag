@@ -3,7 +3,7 @@ name: adr group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-19
+updated: 2026-11-29
 ---
 # adr — group index
 
@@ -41,6 +41,18 @@ updated: 2026-11-19
 
 - Path: `adr/0013-docx-conversion-page-borrowing.md`
 - Summary: docx 分片页码经 Document Server 转换服务 docx→PDF 借分页填充，失败留空不阻塞摄入；pptx 用幻灯片序号；存量不回填。
+- Status: draft
+
+### 解析产物缓存（MinIO 内容寻址旁路，白名单 pdf/video/audio）
+
+- Path: `adr/0014-parse-artifact-cache.md`
+- Summary: 解析产物按内容寻址键持久化 MinIO 对象（零 DDL），重试/重分片命中免重跑 OCR/ASR；旁路语义故障永不阻断摄入，白名单外格式不缓存。
+- Status: draft
+
+### 摄取触发的受理语义与 sync 兜底卸载
+
+- Path: `adr/0015-ingest-accepted-semantics.md`
+- Summary: 兜底摄取受理语义——触发原子性保持、执行卸载后台执行器，收窄 ADR-0001 同步执行形态。
 - Status: draft
 
 ### Nav Perm Tree Decoupling

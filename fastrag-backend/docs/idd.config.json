@@ -1,6 +1,6 @@
 {
   "schema_version": 5,
-  "toolVersion": "5.4.0",
+  "toolVersion": "5.9.0",
   "layers": {
     "spec": {
       "dir": "spec",
@@ -181,6 +181,7 @@
   },
   "surfaceRules": {
     "interfaceUnits": 3,
+    "deepUnits": 2,
     "ignore": []
   },
   "codeRules": {
@@ -360,6 +361,10 @@
   },
   "language": "zh",
   "labelAliases": {
+    "Definition:": [
+      "定义：",
+      "定义:"
+    ],
     "Purpose:": [
       "用途：",
       "用途:"
@@ -410,7 +415,6 @@
     ]
   },
   "style": {
-    "maxSentenceLen": 120,
     "summaryMaxLen": 80,
     "summaryMinLen": 12,
     "summaryPlaceholders": [
@@ -425,7 +429,8 @@
       "本文档介绍",
       "This document describes",
       "This document provides"
-    ]
+    ],
+    "maxSentenceLen": 120
   },
   "snapshots": {
     "ttlDays": 30,
@@ -449,7 +454,24 @@
   "externalIds": [],
   "dupIgnorePatterns": [],
   "codeGlobs": [
-    "src/**"
+    "src/**",
+    "fastrag-modules/fastrag-knowledge/src/**/ParseArtifactCache*.java",
+    "fastrag-modules/fastrag-knowledge/src/**/MediaExtractor.java",
+    "fastrag-modules/fastrag-knowledge/src/**/ScanBaseImageFilterTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/LineJoiningTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/HeaderFooterFallbackTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/IngestionScanChunkingPipelineTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/ScanChunkingZeroSurfaceGuardTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/OcrMarkdownArtifactTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/FileServicePreviewCacheTest.java",
+    "fastrag-infra/src/**/rabbitmq/MessagePublisher.java",
+    "fastrag-infra/src/**/rabbitmq/RabbitMQConfig.java",
+    "fastrag-bootstrap/src/main/resources/application.yml",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/DocumentParser.java",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/ParseAbortedException.java",
+    "fastrag-infra/src/**/rabbitmq/MessagePublisherResilienceTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/consumer/IngestionResilienceTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/IngestionResilienceZeroSurfaceGuardTest.java"
   ],
   "codeIgnoreDirs": [
     "node_modules",

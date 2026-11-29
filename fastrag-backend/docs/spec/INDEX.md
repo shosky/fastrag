@@ -3,7 +3,7 @@ name: spec group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-19
+updated: 2026-11-29
 ---
 # spec — group index
 
@@ -48,6 +48,12 @@ updated: 2026-11-19
 
 - Path: `spec/iam.md`
 - Summary: —
+
+### Ingest Resilience
+
+- Path: `spec/ingest-resilience.md`
+- Summary: MQ 连接检查快速失败（connection-timeout 3s）、sync 兜底卸载受理语义、软删在途摄取分阶段止损。
+- Status: draft
 
 ### spec/kb-core.md
 
@@ -117,6 +123,12 @@ updated: 2026-11-19
 
 - Path: `spec/retrieval.md`
 - Summary: —
+
+### Scan Chunking
+
+- Path: `spec/scan-chunking.md`
+- Summary: 扫描件分片治理——扫描底图跳过修复双重入库、OCR 续行合并、单双页页眉脚位置兜底、解析产物缓存（MinIO 旁路，重分片免重跑 OCR/ASR）。
+- Status: draft
 
 ### Source Preview Frontend
 

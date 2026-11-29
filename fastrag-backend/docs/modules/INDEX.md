@@ -3,7 +3,7 @@ name: modules group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-19
+updated: 2026-11-29
 ---
 # modules — group index
 
@@ -25,6 +25,12 @@ updated: 2026-11-19
 - Path: `modules/conversation-trace.md`
 - Summary: —
 
+### Ingest Resilience
+
+- Path: `modules/ingest-resilience.md`
+- Summary: MQ 连接快速失败（connection-timeout 3s）、sync 兜底卸载受理语义、软删在途摄取两阶段止损——零新 IF/端点/DDL。
+- Status: draft
+
 ### Nav Shell Frontend
 
 - Path: `modules/nav-shell-frontend.md`
@@ -41,6 +47,12 @@ updated: 2026-11-19
 
 - Path: `modules/portal-frontend.md`
 - Summary: 首页门户层前端——PortalLayout 顶部导航壳承载门户首页/操作手册/产品动态三页，菜单数组驱动，内容全部构建期静态化，与平台壳平级并存。
+- Status: draft
+
+### Scan Chunking
+
+- Path: `modules/scan-chunking.md`
+- Summary: 扫描件分片治理域：底图跳过/续行合并（含跨页）/页眉脚兜底/OCR 归一化 + 解析产物缓存（IF-013，preview 接入）+ 表格低置信标记。
 - Status: draft
 
 ### Source Preview Frontend

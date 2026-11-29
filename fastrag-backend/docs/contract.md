@@ -4,7 +4,7 @@ summary: 跨模块契约聚合视图——手写 Modules 分解图（design 拥�
 type: contract
 id: DOC-CONTRACT
 status: active
-updated: 2026-11-19
+updated: 2026-11-29
 ---
 
 # Contract Overview
@@ -14,7 +14,7 @@ updated: 2026-11-19
 
 ## Modules
 
-系统按「能力域」拆分模块：每个模块隐藏一个变化源（存储协议、执行机制、治理规则），调用方只依赖其定义单元。当前新链对话审计、应用对话编排、首页门户前端、平台导航壳前端、解析策略、Widget（后端+前端）与分片管理八个模块落 `modules/`，其余特性待后续链推进时迁入。
+系统按「能力域」拆分模块：每个模块隐藏一个变化源（存储协议、执行机制、治理规则），调用方只依赖其定义单元。当前新链对话审计、应用对话编排、首页门户前端、平台导航壳前端、解析策略、Widget（后端+前端）、分片管理、来源预览（后端+前端）、扫描件分片治理与摄取编排韧性十二个模块落 `modules/`，其余特性待后续链推进时迁入。
 
 **conversation-trace** — 对话执行的内容级步骤留痕与回看：引擎观察点采集（IF-001，隐藏增量协议/截断/批量写/失败容忍）与查询侧重放组装（IF-002，隐藏增量重放算法），附步骤表实体与内联留存清理 → modules/conversation-trace.md
 
@@ -36,13 +36,17 @@ updated: 2026-11-19
 
 **source-preview-frontend** — 来源预览面板前端域：双栏抽屉容器 SourcePreviewPanel（锚定拉取聚合/预览路由/降级状态机）与 OO 只读嵌入 OnlyOfficePreviewLite（view 强制覆盖 + preview-highlight 插件下行高亮，通道 spike 实证裁决） → modules/source-preview-frontend.md
 
+**scan-chunking** — 扫描件分片治理域：解析产物缓存（IF-013，隐藏内容寻址键派生/载荷版本门禁/白名单判定/MinIO 命名空间/回源清理，旁路恒不抛出）承载重试/重分片免重跑 OCR/ASR；底图跳过/续行合并/页眉脚位置兜底为解析器内部行为不立缝（ADR-0014-PARSE-ARTIFACT-CACHE） → modules/scan-chunking.md
+
+**ingest-resilience** — 摄取编排韧性域：MQ 连接检查快速失败（connection-timeout 3s 配置面）、sync 兜底卸载执行器与受理语义（发布缝内降级重构，publishIngestion 签名不变，调用方零感知）、软删在途摄取两阶段止损（deleted_at 谓词贯穿解析页循环 + 存储前检查，skipped 非错误终态），三行为零新深接口零新端点零 DDL（ADR-0015-INGEST-ACCEPTED-SEMANTICS） → modules/ingest-resilience.md
+
 ## IF-001 — ConversationTraceRecorder {#if-001}
 
-**Definition:** [`modules/conversation-trace.md#if-001`](modules/conversation-trace.md#if-001)
+**定义：** [`modules/conversation-trace.md#if-001`](modules/conversation-trace.md#if-001)
 
-**Purpose:** 引擎侧唯一采集入口——一次运行的逐步观察进、traceId 出；调用方（AgentEngine 双执行入口）对增量存储、截断、缓冲、批量写与失败容忍完全无感。
+**用途：** 引擎侧唯一采集入口——一次运行的逐步观察进、traceId 出；调用方（AgentEngine 双执行入口）对增量存储、截断、缓冲、批量写与失败容忍完全无感。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.agent.trace
 public interface ConversationTraceRecorder {
@@ -63,11 +67,11 @@ public interface TraceRun {
 
 ## IF-002 — TraceTimelineAssembler {#if-002}
 
-**Definition:** [`modules/conversation-trace.md#if-002`](modules/conversation-trace.md#if-002)
+**定义：** [`modules/conversation-trace.md#if-002`](modules/conversation-trace.md#if-002)
 
-**Purpose:** 查询侧唯一读取入口——把增量存储的步骤行重放组装为每步完整请求的时间线；增量协议不出此接口、不对前端暴露（REQ-CT-B04）。
+**用途：** 查询侧唯一读取入口——把增量存储的步骤行重放组装为每步完整请求的时间线；增量协议不出此接口、不对前端暴露（REQ-CT-B04）。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.agent.trace
 public interface TraceTimelineAssembler {
@@ -78,11 +82,11 @@ public interface TraceTimelineAssembler {
 
 ## IF-003 — PreRetrievalMiddleware {#if-003}
 
-**Definition:** [`modules/app-chat.md#if-003`](modules/app-chat.md#if-003)
+**定义：** [`modules/app-chat.md#if-003`](modules/app-chat.md#if-003)
 
-**Purpose:** 首轮模型调用前同步执行绑定知识库预检索，把结果以 [cN] 句柄注入上下文——把「该不该检索」从模型自主决策 / 强制 tool_choice 的拉锯中拿掉，检索成本从一整轮 LLM 往返降为一次亚秒级检索调用。
+**用途：** 首轮模型调用前同步执行绑定知识库预检索，把结果以 [cN] 句柄注入上下文——把「该不该检索」从模型自主决策 / 强制 tool_choice 的拉锯中拿掉，检索成本从一整轮 LLM 往返降为一次亚秒级检索调用。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.agent.middleware
 // AgentMiddleware 适配器，order = 4（KnowledgeBaseMiddleware 之后、SummarizationMiddleware 之前）
@@ -104,11 +108,11 @@ public class PreRetrievalMiddleware implements AgentMiddleware {
 
 ## IF-004 — WidgetAssetService {#if-004}
 
-**Definition:** [`modules/widget.md#if-004`](modules/widget.md#if-004)
+**定义：** [`modules/widget.md#if-004`](modules/widget.md#if-004)
 
-**Purpose:** 资产域唯一深接口——快照解析（绑定集合 fail-closed 校验 + 数据结构校验 + 定格快照）、注入清单组装与三档保存校验；工具执行器、清单注入、工作台保存三条调用链共用。
+**用途：** 资产域唯一深接口——快照解析（绑定集合 fail-closed 校验 + 数据结构校验 + 定格快照）、注入清单组装与三档保存校验；工具执行器、清单注入、工作台保存三条调用链共用。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.application.widget
 public interface WidgetAssetService {
@@ -132,11 +136,11 @@ public interface WidgetAssetService {
 
 ## IF-005 — WidgetActionProcessor {#if-005}
 
-**Definition:** [`modules/widget.md#if-005`](modules/widget.md#if-005)
+**定义：** [`modules/widget.md#if-005`](modules/widget.md#if-005)
 
-**Purpose:** 把用户卡片回传负载推进为一轮对话输入——尺寸护栏、可见用户消息文本合成、结构化标注块生成；编排层一行调用。
+**用途：** 把用户卡片回传负载推进为一轮对话输入——尺寸护栏、可见用户消息文本合成、结构化标注块生成；编排层一行调用。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.application.widget
 public interface WidgetActionProcessor {
@@ -147,11 +151,11 @@ public interface WidgetActionProcessor {
 
 ## IF-006 — StrategyConfigResolver {#if-strategyconfigresolver}
 
-**Definition:** [`modules/parse-strategy.md#if-strategyconfigresolver`](modules/parse-strategy.md#if-strategyconfigresolver)
+**定义：** [`modules/parse-strategy.md#if-strategyconfigresolver`](modules/parse-strategy.md#if-strategyconfigresolver)
 
-**Purpose:** 全管线唯一的策略配置读取口——把「代码默认 → 系统配置 → 策略 advanced」三层按固定优先级合并为类型化 `ParseStrategyConfig`；解析/分片/索引/AI分片/图谱/预览六类消费方不见 JSON 与双格式历史包袱。
+**用途：** 全管线唯一的策略配置读取口——把「代码默认 → 系统配置 → 策略 advanced」三层按固定优先级合并为类型化 `ParseStrategyConfig`；解析/分片/索引/AI分片/图谱/预览六类消费方不见 JSON 与双格式历史包袱。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.config
 public class StrategyConfigResolver {
@@ -164,11 +168,11 @@ public class StrategyConfigResolver {
 
 ## IF-007 — ParseMethodRegistry {#if-parsemethodregistry}
 
-**Definition:** [`modules/parse-strategy.md#if-parsemethodregistry`](modules/parse-strategy.md#if-parsemethodregistry)
+**定义：** [`modules/parse-strategy.md#if-parsemethodregistry`](modules/parse-strategy.md#if-parsemethodregistry)
 
-**Purpose:** 「文档类型 ↔ 扩展名 ↔ 解析方法」的单一事实源映射——meta 端点、保存校验、扩展名推断三方共享同一口径。
+**用途：** 「文档类型 ↔ 扩展名 ↔ 解析方法」的单一事实源映射——meta 端点、保存校验、扩展名推断三方共享同一口径。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.parser
 public enum ParseMethodRegistry {
@@ -182,11 +186,11 @@ public enum ParseMethodRegistry {
 
 ## IF-008 — ParseStrategyBindingGuard {#if-parsestrategybindingguard}
 
-**Definition:** [`modules/parse-strategy.md#if-parsestrategybindingguard`](modules/parse-strategy.md#if-parsestrategybindingguard)
+**定义：** [`modules/parse-strategy.md#if-parsestrategybindingguard`](modules/parse-strategy.md#if-parsestrategybindingguard)
 
-**Purpose:** ADR-0001 的守卫面——绑定合法性、换绑三态、重切真源、元数据改绑拦截，维护「绑定 ⟺ 分片结果一致」不变式。
+**用途：** ADR-0001 的守卫面——绑定合法性、换绑三态、重切真源、元数据改绑拦截，维护「绑定 ⟺ 分片结果一致」不变式。
 
-**Signature:**
+**签名：**
 ```java
 // 语义级契约；实现为 FileServiceImpl 私有方法（尚未成类，深化候选）
 resolveRequestedStrategy(kbId, fileId, extension, requestedId) -> strategyId|null  // :207-220
@@ -197,11 +201,11 @@ update patch 守卫（拒绝元数据接口改绑）                            
 
 ## IF-009 — ChunkingService {#if-chunkingservice}
 
-**Definition:** [`modules/chunk-management.md#if-chunkingservice`](modules/chunk-management.md#if-chunkingservice)
+**定义：** [`modules/chunk-management.md#if-chunkingservice`](modules/chunk-management.md#if-chunkingservice)
 
-**Purpose:** 五族分片算法唯一入口——调用方只见「解析产物进、`ChunkData` 列表出」，标题栈、围栏状态机、动态阈值、降级回退全部隐藏；分发到哪个算法由 `chunk.strategy` 经 IngestionConsumer 分发（缝 2）。
+**用途：** 五族分片算法唯一入口——调用方只见「解析产物进、`ChunkData` 列表出」，标题栈、围栏状态机、动态阈值、降级回退全部隐藏；分发到哪个算法由 `chunk.strategy` 经 IngestionConsumer 分发（缝 2）。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.chunking
 public interface ChunkingService {
@@ -216,11 +220,11 @@ public interface ChunkingService {
 
 ## IF-010 — StorageService {#if-storageservice}
 
-**Definition:** [`modules/chunk-management.md#if-storageservice`](modules/chunk-management.md#if-storageservice)
+**定义：** [`modules/chunk-management.md#if-storageservice`](modules/chunk-management.md#if-storageservice)
 
-**Purpose:** 摄取管线落库定音锤——一方法吞掉「分片→三处存储」的全部编排：批量 embedding（重试）、父子装配触发、MySQL 批插、Milvus 批写、chunkCount 记账。
+**用途：** 摄取管线落库定音锤——一方法吞掉「分片→三处存储」的全部编排：批量 embedding（重试）、父子装配触发、MySQL 批插、Milvus 批写、chunkCount 记账。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.storage
 public interface StorageService {
@@ -234,11 +238,11 @@ public interface StorageService {
 
 ## IF-011 — ChunkService {#if-chunkservice}
 
-**Definition:** [`modules/chunk-management.md#if-chunkservice`](modules/chunk-management.md#if-chunkservice)
+**定义：** [`modules/chunk-management.md#if-chunkservice`](modules/chunk-management.md#if-chunkservice)
 
-**Purpose:** 用户手工操作分片（查/建/改/删/批删）的唯一入口——「删一个分片牵动三处存储与文件计数」的连锁完全内聚；ChunkController 7 端点是它的薄包装（HTTP 形态归 docs/interfaces.md）。
+**用途：** 用户手工操作分片（查/建/改/删/批删）的唯一入口——「删一个分片牵动三处存储与文件计数」的连锁完全内聚；ChunkController 7 端点是它的薄包装（HTTP 形态归 docs/interfaces.md）。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.service
 public interface ChunkService {
@@ -254,22 +258,53 @@ public interface ChunkService {
 
 ## IF-012 — PageAnchorEnricher {#if-012}
 
-**Definition:** [`modules/source-preview.md#if-012`](modules/source-preview.md#if-012)
+**定义：** [`modules/source-preview.md#if-012`](modules/source-preview.md#if-012)
 
-**Purpose:** 管线只见「原文件字节 + 分片文本进，分片→页码映射出」——OO 转换调用、逐页文本提取、内容→页模糊映射、超时降级全部隐藏（REQ-B02/B03）。纯函数：不就地改分片，映射结果的落库应用归既有分片消费流程。
+**用途：** 管线只见「DS 可回访的原文 URL + 分片文本进，分片→页码映射出」——OO 转换调用（`POST /converter` REST url 模式）、逐页文本提取、内容→页模糊映射、超时降级全部隐藏（REQ-B02/B03）。纯函数：不就地改分片，映射结果的落库应用归既有分片消费流程。
 
-**Signature:**
+**签名：**
 ```java
 // com.fastrag.module.knowledge.parser
 public interface PageAnchorEnricher {
     /**
      * 计算分片文本→页码映射（docx 转换借页，1-based 页码）。
      * 恒不抛出：任何失败（转换失败/超时/不可达/无映射）按降级语义返回空映射/缺项，
-     * 摄入主流程无感。幂等：同一输入重复调用产出相同映射。
-     * @param originalBytes  原始 docx 字节（MinIO 原件）
+     * 摄入主流程无感。幂等：同一输入重复调用产出相同映射（转换 key 由 sourceUrl 派生）。
+     * @param sourceUrl      Document Server 容器可回访的原文件 URL（raw 免登录面，
+     *                       调用方经 OnlyOfficeService.buildRawFileUrl 组装）
      * @param chunkContents  分片文本列表（下标即 chunkIndex，升序）
      * @return chunkIndex → 页锚；无页码映射的条目缺项（调用方落库时留空）
      */
-    Map<Integer, PageAnchor> computePageAnchors(byte[] originalBytes, List<String> chunkContents);
+    Map<Integer, PageAnchor> computePageAnchors(String sourceUrl, List<String> chunkContents);
+}
+```
+
+## IF-013 — ParseArtifactCache {#if-013}
+
+**定义：** [`modules/scan-chunking.md#if-013`](modules/scan-chunking.md#if-013)
+
+**用途：** 管线只见「文件字节 + 解析选项 + 策略 id 进，ParseResult 出（或 null 回退）」——键派生（哈希构成）、载荷序列化与版本门禁、白名单判定、MinIO 命名空间、回源清理全部隐藏（REQ-SC-D01/D06/D08）。旁路硬性：三个操作恒不抛出，任何缓存故障降级为无缓存路径，摄入主流程无感（REQ-SC-D02/D05）。
+
+**签名：**
+```java
+// com.fastrag.module.knowledge.parser
+public interface ParseArtifactCache {
+    /**
+     * 查询解析产物缓存。白名单格式（pdf/video/audio）按内容寻址键查询；
+     * 未命中/产物不可读/任何缓存故障一律返回 null（调用方回退完整解析）。
+     * 幂等：同字节 + 同选项 + 同策略侧参数必得相同查询结果。
+     */
+    ParseResult load(byte[] fileBytes, ParseOptions options, String strategyId, String extension);
+    /** 解析成功后 best-effort 写入；非白名单格式 no-op；任何失败仅 warn 记账，不改变解析与分片主流程结果。 */
+    void store(byte[] fileBytes, ParseOptions options, String strategyId, String extension, ParseResult result);
+
+    /**
+     * 格式白名单判定（REQ-SC-D06/F01）：extension 是否在缓存白名单（pdf/video/audio 族）内。
+     * 白名单外格式 load/store 零往返；调用方可据此跳过缓存交互（preview 接入判定复用，
+     * REQ-SC-F01——白名单唯一事实源在本实现）。
+     */
+    boolean supports(String extension);
+    /** 文件永久删除时的关联产物清理：按对象键回源哈希 → 内容前缀批量删除；失败仅记账，不阻断删除。 */
+    void purge(String objectKey);
 }
 ```

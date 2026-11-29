@@ -3,7 +3,7 @@ name: Docs index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-19
+updated: 2026-11-28
 ---
 # docs index
 
@@ -33,6 +33,8 @@ updated: 2026-11-19
 - [modules/INDEX.md](modules/INDEX.md) — 待写：<本目录的入口说明>
 
 - [research/INDEX.md](research/INDEX.md) — 待写：<本目录的入口说明>
+
+- [reviews/INDEX.md](reviews/INDEX.md) — 待写：<本目录的入口说明>
 
 - [spec/INDEX.md](spec/INDEX.md) — 待写：<本目录的入口说明>
 
