@@ -17,6 +17,9 @@ import java.util.List;
 @NoArgsConstructor
 public class ParseStrategyConfig {
 
+    /** 表格整片阈值缺省值（REQ-CT-04：advanced 未配置 / 显式 null 时回退 5000） */
+    public static final int DEFAULT_TABLE_KEEP_WHOLE_CHARS = 5000;
+
     private ParseConfig parse = new ParseConfig();
     private ChunkConfig chunk = new ChunkConfig();
     private IndexConfig index = new IndexConfig();
@@ -60,6 +63,17 @@ public class ParseStrategyConfig {
         private int semanticThreshold = 30;
         /** 语义切片 Embedding 模型 code（仅 semantic 策略生效，空 = 系统默认） */
         private String embeddingModel = "";
+        /**
+         * 表格整片阈值（REQ-CT-01，2026-11-29 增补）：TABLE 原子单元 ≤ 该值时整片保留，
+         * 不受 chunkLength 约束（单表跨行对照检索语义优先于分片长度均匀性）；
+         * 超过阈值维持行组切 + 表头复制（splitTableByRow 既有机制）。
+         * 适用 rule_fixed / structure_aware / parent_child（parent_child 下子片=整表 ≤ 阈值）；
+         * excel_row 豁免（ADR-0012 切片自包含，本字段不触达）。
+         * 兼容读取：旧 advanced JSON 无此字段 → 保留初始化默认；显式 null 由消费方回退
+         * {@link #DEFAULT_TABLE_KEEP_WHOLE_CHARS}。零 DDL，仅 advanced JSON 承载（REQ-CT-04）。
+         * 嵌入窗口感知 v1 未做：绑定小窗口嵌入模型时须同步调低该值。
+         */
+        private Integer tableKeepWholeChars = DEFAULT_TABLE_KEEP_WHOLE_CHARS;
         /** Excel 按行切片参数（仅 strategy=excel_row 消费，其余策略忽略；REQ-H01） */
         private ExcelRow excelRow;
         /** LLM 分片边界审查（仅 structure_aware 策略生效，切片后入库前执行；默认关闭） */

@@ -100,11 +100,14 @@ class ExcelRowChunkingTest {
 
     @Test
     void ruleFixed模式整表超长仍被溢出拆分作对照() {
-        // 同样的超长 TABLE，rule_fixed（默认分支）仍走 handleAtomicOverflow——豁免仅限 excel_row
+        // 同样的超长 TABLE，rule_fixed（默认分支）仍走 handleAtomicOverflow——豁免仅限 excel_row。
+        // 2026-11-29 REQ-CT-01 增补后对照口径更新：表格整片阈值默认 5000，阈值内的表整片保留
+        //（原 ~1300 字符表 > chunkLength=1000 即拆的旧行为已被取代，见 TableKeepWholeTest）；
+        // 本对照改用 >5000 阈值的表，验证豁免仅限 excel_row 的边界仍成立
         List<ChunkData> chunks = buildService(config("rule_fixed", null))
-                .structuralChunk(sliceNodes(1, 30, 30), "s1");
+                .structuralChunk(sliceNodes(1, 150, 30), "s1");
 
-        assertTrue(chunks.size() > 1, "rule_fixed 下超长表格仍按行拆分（既有行为对照）");
+        assertTrue(chunks.size() > 1, "rule_fixed 下超阈值表格仍按行拆分（既有行为对照，REQ-CT-02）");
     }
 
     @Test

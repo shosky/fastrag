@@ -120,6 +120,8 @@ public class StrategyConfigResolver {
             setIfPresent(group, "parentAggLevel", v -> chunk.setParentAggLevel(String.valueOf(v)));
             setIfPresent(group, "semanticThreshold", v -> chunk.setSemanticThreshold(((Number) v).intValue()));
             setIfPresent(group, "embeddingModel", v -> chunk.setEmbeddingModel(String.valueOf(v)));
+            // 表格整片阈值（REQ-CT-04）：未配置时字段初始化默认 5000 兜底，消费方另有 null 回退
+            setIfPresent(group, "tableKeepWholeChars", v -> chunk.setTableKeepWholeChars(((Number) v).intValue()));
             applyExcelRow(chunk, group.get("excelRow"));
             applyLlmReview(chunk, group.get("llmReview"));
         } else if (target instanceof ParseStrategyConfig.IndexConfig index) {

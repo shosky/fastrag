@@ -15,6 +15,8 @@ package com.fastrag.module.knowledge.chunking;
  *       使用 headingPath 栈算法维护 H1-H6 层级上下文；
  *       区分不可切分单元（TABLE/CODE_BLOCK/DISPLAY_MATH/INLINE_MATH/IMAGE）和可切分单元（PARAGRAPH）；
  *       不可切分单元整体保留，超长时按行（表格）或函数边界（代码）二次拆分；
+ *       表格整片阈值（tableKeepWholeChars，REQ-CT）：TABLE 原子单元 ≤ 阈值时整片保留不受
+ *       chunkLength 约束，超阈值按行组切 + 表头复制（excel_row 豁免，ADR-0012）；
  *       标题采用延迟合并策略，等待下一个正文节点合并，避免标题独占一个无意义 chunk；
  *       支持 tableMode=ignore 跳过表格，但对纯表格文档（Excel 类）自动豁免以避免数据丢失</li>
  *   <li><b>语义切片（semanticChunk）</b>：预处理（噪声清洗/表格整块/标题绑定后句）→ 滑动窗口
@@ -82,6 +84,13 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     /** 递归切分的句子边界兜底分隔符 */
     private static final List<String> SENTENCE_FALLBACK_DELIMITERS = List.of("。", "！", "？", "\n", "，", ";", "；");
+
+    /**
+     * 表格整片保留护栏上限（REQ-CT 增补，2026-11-29）：整片保留的 TABLE 原子单元超过该字符数时
+     * 强制行组切，防止 tableKeepWholeChars 被误设超大值后单表无限膨胀撑爆嵌入窗口。
+     * 设计常量暂不开放配置（Deviations 已登记，可调）；bge-m3 8192 token 下 20000 字符已超窗，必须拆。
+     */
+    private static final int TABLE_KEEP_WHOLE_HARD_CAP = 20000;
 
     @Override
     public List<ChunkData> chunk(String text, String strategyId) {
@@ -1104,6 +1113,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         ParseStrategyConfig.ParseConfig parseCfg = config.getParse();
         int chunkLength = chunkCfg.getChunkLength();
         int overlap = chunkCfg.getOverlap();
+        // 表格整片阈值（REQ-CT-01，2026-11-29 增补）：advanced 未配置/显式 null 回退默认 5000
+        int tableKeepWholeChars = chunkCfg.getTableKeepWholeChars() != null
+                ? chunkCfg.getTableKeepWholeChars()
+                : ParseStrategyConfig.DEFAULT_TABLE_KEEP_WHOLE_CHARS;
         boolean ignoreTables = "ignore".equals(parseCfg.getTableMode());
 
         // excel_row 按行切片模式（ADR-0012）：解析期已按「表头 + N 行」装配切片 TABLE 节点，
@@ -1211,9 +1224,10 @@ public class ChunkingServiceImpl implements ChunkingService {
         }
 
         // Atomic Unit 超长拆分——excel_row 模式豁免：切片尺寸由 4800 硬上限定义，
-        // 按 chunkLength 拆分会把「表头 + N 行」切片拆碎（ADR-0012 后果 2）
+        // 按 chunkLength 拆分会把「表头 + N 行」切片拆碎（ADR-0012 后果 2）；
+        // 表格整片阈值（REQ-CT）同经此调用点生效，豁免连带覆盖（REQ-CT-03）
         if (!excelRowMode) {
-            result = handleAtomicOverflow(result, chunkLength);
+            result = handleAtomicOverflow(result, chunkLength, tableKeepWholeChars);
         }
 
         log.info("Structural chunking: {} nodes -> {} chunks (chunkLength={})",
@@ -1324,11 +1338,15 @@ public class ChunkingServiceImpl implements ChunkingService {
 
     /**
      * Atomic Unit 超长拆分策略
-     * - 表格：按行拆分，每个子 chunk 复制表头
+     * - 表格：≤ tableKeepWholeChars 整片保留（REQ-CT-01，不受 maxLen 约束）；
+     *   超阈值按行拆分，每个子 chunk 复制表头（REQ-CT-02，行组长度仍为 chunkLength）
      * - 代码块：按函数/类边界拆分
      * - 公式/图片：保持完整
+     *
+     * @param maxLen              通用超长判定线（chunkLength，代码块沿用）
+     * @param tableKeepWholeChars 表格整片阈值（REQ-CT-01，advanced 可配，调用点已做 null 回退）
      */
-    private List<ChunkData> handleAtomicOverflow(List<ChunkData> chunks, int maxLen) {
+    private List<ChunkData> handleAtomicOverflow(List<ChunkData> chunks, int maxLen, int tableKeepWholeChars) {
         List<ChunkData> result = new ArrayList<>();
         // 收集已存在的 chunkIndex，找出最大值以避免冲突
         int maxIndex = chunks.stream().mapToInt(ChunkData::getIndex).max().orElse(0);
@@ -1336,13 +1354,24 @@ public class ChunkingServiceImpl implements ChunkingService {
 
         for (ChunkData chunk : chunks) {
             if (chunk == null) continue;
-            if (markdownSerializer.plainTextLength(chunk.getContent()) <= maxLen) {
+            int plainLen = markdownSerializer.plainTextLength(chunk.getContent());
+            String chunkType = chunk.getChunkType() != null ? chunk.getChunkType() : "text";
+            // REQ-CT-01：表格整片判定先于 maxLen——TABLE 原子单元 ≤ min(tableKeepWholeChars, 护栏上限)
+            // 时整片保留（单表跨行对照检索语义优先于分片长度均匀性）；护栏上限防配置误设超大值
+            // 导致嵌入窗口溢出（TABLE_KEEP_WHOLE_HARD_CAP=20000，设计常量可调）。
+            // excel_row 已在调用点豁免本方法（ADR-0012，REQ-CT-03），不触达此分支
+            if ("table".equals(chunkType)
+                    && plainLen <= Math.min(tableKeepWholeChars, TABLE_KEEP_WHOLE_HARD_CAP)) {
                 result.add(chunk);
                 continue;
             }
-            String chunkType = chunk.getChunkType() != null ? chunk.getChunkType() : "text";
+            if (plainLen <= maxLen) {
+                result.add(chunk);
+                continue;
+            }
             switch (chunkType) {
                 case "table" -> {
+                    // REQ-CT-02：> 阈值维持行组切 + 表头复制（行组长度仍为 chunkLength，既有机制）
                     List<ChunkData> split = splitTableByRow(chunk, maxLen);
                     for (ChunkData s : split) {
                         s.setIndex(overflowIdx++);
@@ -1411,6 +1440,9 @@ public class ChunkingServiceImpl implements ChunkingService {
                 firstSubChunk = false;
                 // 新片段从表头开始
                 current = new StringBuilder(buildTableHeader(prefix, header, separator, firstSubChunk));
+                // 边界行并入新组（内容守恒）：原实现在此丢弃触发溢出的行，每个行组边界丢失一行数据，
+                // 与整表跨行对照检索语义相悖（REQ-CT 增补时修复，Deviations 已登记可推翻）
+                current.append("\n").append(line);
             } else {
                 if (current.length() == 0) {
                     current.append(buildTableHeader(prefix, header, separator, firstSubChunk));
@@ -1557,7 +1589,9 @@ public class ChunkingServiceImpl implements ChunkingService {
     }
 
     /**
-     * 将文本按句子边界切分，每段不超过 chunkLength
+     * 将文本按句子边界切分，每段不超过 chunkLength。
+     * 单个句子无句界分隔点且超过 chunkLength 时（幻觉退化重复/tabular 残渣等无标点长串），
+     * 按 chunkLength 字符硬切兜底，与递归路径 hardSplit 语义对齐。
      */
     private List<String> splitText(String text, int chunkLength) {
         List<String> result = new ArrayList<>();
@@ -1571,6 +1605,20 @@ public class ChunkingServiceImpl implements ChunkingService {
             String trimmed = sentence.trim();
             if (trimmed.isEmpty()) continue;
 
+            if (trimmed.length() > chunkLength) {
+                // 单个句子超长（无句界分隔点，如 OCR 幻觉退化重复「菜头、菜头…」/tabular LaTeX 残渣）：
+                // 先落盘已有内容，再按 chunkLength 字符硬切兜底——文本不是原子单元，
+                // 与递归路径 hardSplit 的「无标点长串硬切」语义对齐（2026-11-29 生产缺陷修复）
+                if (current.length() > 0) {
+                    result.add(current.toString().trim());
+                    current = new StringBuilder();
+                }
+                for (int i = 0; i < trimmed.length(); i += chunkLength) {
+                    String part = trimmed.substring(i, Math.min(i + chunkLength, trimmed.length())).trim();
+                    if (!part.isEmpty()) result.add(part);
+                }
+                continue;
+            }
             if (current.length() + trimmed.length() > chunkLength && current.length() > 0) {
                 result.add(current.toString().trim());
                 current = new StringBuilder();
