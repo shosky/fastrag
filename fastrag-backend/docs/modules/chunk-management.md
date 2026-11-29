@@ -9,8 +9,8 @@ updated: 2026-11-17
 satisfies: [REQ-A01, REQ-A02, REQ-A03, REQ-A04, REQ-A05, REQ-B01, REQ-B02, REQ-B03, REQ-B04, REQ-B05, REQ-B06, REQ-C01, REQ-C02, REQ-C03, REQ-C04, REQ-D01, REQ-D02, REQ-D03, REQ-D04, REQ-D05, REQ-D06, REQ-D07, REQ-D08, REQ-D09, REQ-D10, REQ-E01, REQ-E02, REQ-E03, REQ-E04, REQ-E05, REQ-F01, REQ-F02, REQ-F03, REQ-F04, REQ-F05, REQ-F06, REQ-G01, REQ-G02, REQ-G03, REQ-G04, REQ-G05]  # 世代 spec 未受管，REQ id 由 spec 层声明；逐条映射见追溯节
 decisions: []  # 核心裁决 ADR-0001（绑定-重切一致）与图谱存储唯一实现的原重构版 adr 文件缺失（design 文档 §6 载要点）；重建 adr 后回填
 declares: []  # ChunkController 7 端点等 HTTP 形态归 docs/interfaces.md；本模块暂无新增外部错误码（contract 阶段补充）
-hash: "7a3a9637ab90"
-summaryHash: "7a3a9637ab90"
+hash: "8a035e87e9f3"
+summaryHash: "8a035e87e9f3"
 ---
 
 # 分片管理（chunk-management）— 模块设计
@@ -303,8 +303,31 @@ batchDelete: 跨库/不存在 id 静默过滤；父级联；不做索引重排�
   滑窗向量按窗口位置对齐、计数失配回退规则分片、MIN_CHUNK_SIZE=150 碎片合并。旧玩具句子 mock（3 向量对 19 单元）触发计数失配回退得 1 片。
   已按新契约重写：窗口位置对齐的向量列表（19/12 个、主题边界对齐断点），并加长句至 ≥150 字符防碎片合并折回单片。
   另修复 IngestionQaHookTest 预存编译破损：IngestionConsumer 增 MarkdownService 依赖后构造调用未跟上，补第 15 位 null。
+- **表格整片阈值增补（2026-11-29 REQ-CT，grill 批次 1）**：advanced 增 `chunk.tableKeepWholeChars`
+  （Integer，初始化默认 5000 对齐既有 advanced 字段惯例，StrategyConfigResolver setIfPresent 映射，零 DDL）；
+  handleAtomicOverflow 表格分支改「min(阈值, 护栏 20000) 整片判定先于 maxLen」——护栏为设计常量，
+  防 tableKeepWholeChars 误设超大值后单表撑爆嵌入窗口（可调、暂不开放配置）；CODE/公式分支与
+  excel_row 豁免零变更（REQ-CT-03，ADR-0012-EXCEL-ROW-SLICE-AT-PARSE 切片自包含语义维持）。
+- **splitTableByRow 行组边界丢行修复（REQ-CT-02 偏离记录）**：原实现在每个行组边界丢弃触发溢出的数据行
+  （flush 后仅重置表头、行未入任何组）——内容丢失与整表跨行对照语义相悖。增补时修复为边界行并入下一行组；
+  REQ-CT-02「行为与现状一致」按机制口径理解（行组切 + 表头复制不变），不含数据丢失（代裁，用户可推翻）。
+- **ExcelRowChunkingTest 对照口径更新（2026-11-29）**：`ruleFixed模式整表超长仍被溢出拆分作对照` 原
+  断言 ~1300 字符表 > chunkLength=1000 即拆——该行为被 REQ-CT-01 取代（≤5000 阈值整片保留），
+  对照改用 >5000 阈值表格（同 2026-11-17 回填修正先例：既有用例语义过期按新契约重写）。
+- **超长无句界文本硬切兜底（2026-11-29 生产缺陷诊断 /idd-diagnose）**：文件 2127003896046948353（16 页扫描件，
+  rule_fixed，chunkLength=512，hasNodes=true 走 structuralChunk）出现 ~15KB 单个 text 分片（`\begin{tabular}`
+  LaTeX 残渣 + 「菜头、菜头…」幻觉退化重复数百次）。根因两层：① `splitText` 句界正则 `(?<=[。！？.!?\n])`
+  零命中时整段成单个「句」原样返回，PARAGRAPH 累积循环将巨句整体 append 成片——递归路径 `hardSplit` 早有
+  「单句超长按 chunkLength 硬切」，结构路径缺失同一兜底；② `handleAtomicOverflow` default 分支对 text 类型
+  超长 chunk 原样保留（该分支注释语义为公式/图片原子保持，text 亦落入）。修复取 ①：`splitText` 增单句超长
+  硬切兜底（与 hardSplit 语义对齐——文本不是原子单元，无显式分隔点也必须切碎，幻觉重复文本尤应切碎）；
+  ② 保留不动（公式/图片原子语义依赖该分支，修 ① 后 text 不再可达超长，作为护栏缺口观察项登记）。
+  回归 `OversizeTextHardSplitTest` 5 例（顿号退化重复 15000 字 / tabular 残渣 12060 字 / 生产复合形态 12074 字
+  × structuralChunk 生产路径 + 规则纯文本路径 forceSplit 控制组 + 正常句界护栏）；
+  RED（3 样本各单片 15000/12060/12074 字）→ GREEN（30/24/24 片，全部 ≤ chunkLength×2）。
+  knowledge 全量 334→339 零回归；TableKeepWholeTest 9 例绿，表格分支与 excel_row 豁免零变更。
 - **测试缺口（现状记录）**：ChunkServiceImpl（三库一致）、StorageServiceImpl、ChunkReviewServiceImpl 无测试类——世代文档 §7 自认「最大缺口」；
-  chunking 域现有 42 例（含修正）全绿，缺口补齐走 /idd-tdd。
+  chunking 域现有 7 测试类 53 例全绿（2026-11-29 REQ-CT 增补与超长硬切兜底诊断后，含 TableKeepWholeTest 9 例、OversizeTextHardSplitTest 5 例），缺口补齐走 /idd-tdd。
 
 ## 边界设计 {#seam}
 
@@ -331,6 +354,7 @@ SyncStep 收敛 try-warn 样板。
 ## 追溯 {#trace}
 
 - ChunkingService（五族算法与分发）→ REQ-D01~REQ-D10
+- ChunkingServiceImpl（表格整片阈值：min(阈值,护栏) 整片判定 + 行组守恒，2026-11-29 增补）→ REQ-CT-01~REQ-CT-04
 - StorageService（落库/向量化）与缝 3（embedding 模型路由）→ REQ-G01、REQ-G05
 - ChunkService（list/getById/getCount）→ REQ-A01~REQ-A05
 - ChunkService（create/delete/batchDelete）→ REQ-B01~REQ-B06
@@ -339,7 +363,7 @@ SyncStep 收敛 try-warn 样板。
 - ParentChunkAssembler（父子装配，存储层隐藏协作者）→ REQ-E01~REQ-E05
 - RechunkOrchestrator（语义面，编排体归 file-ingestion 链）→ REQ-F01~REQ-F06
 - ChunkReviewService（LLM 边界审查，仅 structure_aware）→ 契约面见接口节
-- 测试证据：chunking 域 5 测试类 42 例全绿（2026-11-17 回填修正后）；三库一致/存储/审查无测试类（缺口见逻辑节 Deviations）
+- 测试证据：chunking 域 7 测试类 53 例全绿（2026-11-29 REQ-CT 增补与超长硬切兜底诊断后）；三库一致/存储/审查无测试类（缺口见逻辑节 Deviations）
 - MOD-CHUNK-MANAGEMENT → 世代记录 [../design/chunk-management.md](../design/chunk-management.md)（A~G 架构 + 分片方式参考）
 
 ## 代码 {#code}
@@ -348,7 +372,7 @@ SyncStep 收敛 try-warn 样板。
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/chunking/ChunkingService.java
   description: 五族分片算法对外接口（IF-009 定义）
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/chunking/ChunkingServiceImpl.java
-  description: 算法实现宿主——标题栈延迟合并/围栏状态机/语义滑窗动态阈值/时间分段/excel_row 分支（IF-009 实现）
+  description: 算法实现宿主——标题栈延迟合并/围栏状态机/语义滑窗动态阈值/时间分段/excel_row 分支/表格整片阈值 min(阈值,护栏) 判定（IF-009 实现）
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/chunking/ParentChunkAssembler.java
   description: 父子装配纯函数——标题层级聚合/层级截断/超长二次切分（存储层内部协作者，对外隐藏）
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/chunking/ChunkReviewServiceImpl.java
@@ -369,6 +393,8 @@ SyncStep 收敛 try-warn 样板。
   description: 装配纯函数测试——同路径聚合/超长二次切分/aggLevel 截断/空路径归组
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/TableModeIgnoreTest.java
   description: tableMode=ignore 行为测试——表格跳过与纯表格文档豁免边界
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/TableKeepWholeTest.java
+  description: 表格整片阈值测试（9 例）——4999/5000/5001 三档边界/显式配置覆盖/excel_row 豁免不触达/parent_child 自动生效/20000 护栏强制切/CODE 与公式零变更/行组守恒
 ```
 
 - RechunkOrchestrator 两处实现宿主 `FileServiceImpl` / `IngestionConsumer` 已由 modules/parse-strategy.md#code 与 file-ingestion 链登记，本模块以接口节 `Implemented by:` 指针持有、不重复认领（DUP004）。

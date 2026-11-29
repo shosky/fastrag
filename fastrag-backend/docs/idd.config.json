@@ -471,7 +471,8 @@
     "fastrag-modules/fastrag-knowledge/src/**/parser/ParseAbortedException.java",
     "fastrag-infra/src/**/rabbitmq/MessagePublisherResilienceTest.java",
     "fastrag-modules/fastrag-knowledge/src/**/consumer/IngestionResilienceTest.java",
-    "fastrag-modules/fastrag-knowledge/src/**/IngestionResilienceZeroSurfaceGuardTest.java"
+    "fastrag-modules/fastrag-knowledge/src/**/IngestionResilienceZeroSurfaceGuardTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/chunking/TableKeepWholeTest.java"
   ],
   "codeIgnoreDirs": [
     "node_modules",

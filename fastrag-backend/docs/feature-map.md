@@ -83,7 +83,7 @@ fastrag-backend
 - **Shared by:** retrieval（向量源）、knowledge-graph（抽取源，经 ExtractionUnitAssembler 重组）、ai-chunking（落库目标）
 - **Depth signal:** kb_chunk 为检索最小单元；上位文档 rag-chunk-recall-enhance.md 指出截断召回问题
 - **Priority:** 高
-- **Chain status:** implement（文档链齐，2026-09-21；红绿循环未执行；pending：4 INFERRED + 2 GAP 已代裁闭环（2026-09-24）；新登记 DDL 双处漂移：idx_content_fulltext 仅在 SchemaInitializer、schema.sql 缺失）
+- **Chain status:** implement（文档链齐，2026-09-21；红绿循环未执行；pending：4 INFERRED + 2 GAP 已代裁闭环（2026-09-24）；新登记 DDL 双处漂移：idx_content_fulltext 仅在 SchemaInitializer、schema.sql 缺失）；**2026-11-29 增补 REQ-CT-* 表格整片阈值（grill 批次 1 → implement ✅）**——spec §4.8 REQ-CT-01~04（快照见根 CONTEXT.md，ADR-0012 豁免维持）+ 代码三落点（ParseStrategyConfig chunk.tableKeepWholeChars 默认 5000 零 DDL / StrategyConfigResolver setIfPresent 映射 / ChunkingServiceImpl handleAtomicOverflow min(阈值,护栏20000) 判定，splitTableByRow 行组边界丢行顺手修复守恒登记 Deviations）+ TableKeepWholeTest 9 例 + ExcelRowChunkingTest 对照口径更新；knowledge 全量回归 334/334 BUILD SUCCESS 零回归（基线 325 + 新增 9）；owner 双档 hash/check/budget/index 门禁自跑
 
 ## 6. OnlyOffice 在线编辑 — onlyoffice-editing
 

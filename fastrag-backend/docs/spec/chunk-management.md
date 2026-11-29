@@ -16,13 +16,16 @@
 - **AI 分片交互面**：预览/选区/应用落库的 SSE 流程——归 ai-chunking。本链只约束其应用落库时对既有 auto 分片的替换口径与手工分片保留（AiChunkServiceImpl.java:804-835 与重分片同款清理模式 ‹CERTAIN›）。
 - **QA 对**：kb_qa_pair 与分片无外键关系，QA 模式文件拒绝重切（FileServiceImpl.java:382-384 ‹CERTAIN›），QA 管理归 qa-pairs。
 - **权限体系**：@KbAuth 判定协议归 iam（复用，不重新定义）。
+- **parent_child 超阈值双粒度聚合（登记后续）**：TABLE 原子单元 > tableKeepWholeChars 时「子行组 + 父整表」双粒度需扩展 ParentChunkAssembler 映射语义——本链阈值变更在 parent_child 下仅达成「子片=整表 ≤ 阈值」（REQ-CT-03），双粒度聚合登记后续（2026-11-29 grill 批次 1：样本最大表 ~3K 未触发）。
+- **嵌入窗口感知（v1 不做）**：按绑定嵌入模型的窗口自动适配 tableKeepWholeChars 需跨层传递 kbId/模型上下文（分片服务无此依赖），登记后续；**绑定小窗口嵌入模型时须同步调低该阈值**。
+- **巨型文本未切（独立诊断）**：chunk_13 型巨型文本单片未切（同文件 ChunkingServiceImpl 的文本切分保守保留面）与表格整片阈值同文件不同行为面，走独立 /idd-diagnose，不在 REQ-CT 范围。
 
 ## 3. 领域术语 {#terms}
 
 术语引用 `fastrag-backend/CONTEXT.md`。本特性是以下四个术语的定义主体：父子两级的语义（子分片向量召回、父分片按标题聚合作上下文）由本链的算法与装配行为落实。
 
 - 定义主体：**知识分片（Chunk）**、**父分片（Parent Chunk）**、**子分片（Child Chunk）**、**重新分片（Re-chunk）**
-- 其余引用：**解析策略（Parse Strategy）**、**策略绑定（Strategy Binding）**、**自动匹配（Auto Match）**、**AI分片（AI Chunking）**、**向量检索（Vector Retrieval）**、**抽取单元（Extraction Unit）**（交叉引用）、**Ingestion Pipeline**
+- 其余引用：**解析策略（Parse Strategy）**、**策略绑定（Strategy Binding）**、**自动匹配（Auto Match）**、**AI分片（AI Chunking）**、**向量检索（Vector Retrieval）**、**抽取单元（Extraction Unit）**（交叉引用）、**Ingestion Pipeline**、**表格整片阈值（Table Keep-Whole Threshold）**（2026-11-29 增补，词条定义主体为根 CONTEXT.md，行为语义由本链 §4.8 落实）
 
 ## 4. 功能需求 {#requirements}
 
@@ -104,6 +107,15 @@
 - **REQ-G04**：新增分片（graphIndexed 未提取）在文件图谱开关开启时自动触发增量图谱构建补齐；编辑内容时清理旧图谱数据后同样触发。〔证据：ChunkServiceImpl.java:190-191,249-269,531-553 ‹CERTAIN›〕
 - **REQ-G05**：摄取落库时向量化输入固定为 content + headingPath + fileName 拼接（结构层级与文件名进入向量语义），embedding 失败按批重试 3 次（指数退避）后以纯文本落库。〔证据：StorageServiceImpl.java:323-360,366-378 ‹CERTAIN›〕
 
+### 4.8 表格整片阈值（2026-11-29 增补）
+
+> 链增补形态（grill 批次 1，决策快照见根 CONTEXT.md「表格整片阈值术语与决策快照」）：域归属分片算法本体（本节），增量先例同 ADR-0012-EXCEL-ROW-SLICE-AT-PARSE（parse-strategy REQ-H08，excel_row）。触发证据：两份法规真件附件对照表（1~3K 字符）被 chunkLength=512 劈碎——表头复制维持列语义但行组碎片化，品种↔别名映射需跨行对照，整表检索语义优先于分片长度均匀性。与 excel_row 的关系见 ADR-0012-EXCEL-ROW-SLICE-AT-PARSE（`adr/0012-excel-row-slice-at-parse.md`）：excel_row 切片自包含、豁免本节阈值路径。
+
+- **REQ-CT-01**：TABLE 原子单元长度 ≤ tableKeepWholeChars（默认 5000，advanced.chunk 可配，未配置/显式 null 回退默认）时应整片保留，不受 chunkLength 约束——单表检索语义（跨行对照）优先于分片长度均匀性；整片保留设 20000 字符护栏上限（TABLE_KEEP_WHOLE_HARD_CAP 设计常量，可调不开放配置），tableKeepWholeChars 误设超大值时超限表强制行组切，防嵌入窗口溢出与单片无限膨胀。〔证据：ChunkingServiceImpl.java:1117-1119 null 回退、1359-1365 min(阈值,护栏) 判定、93 护栏常量；ParseStrategyConfig.java:21,76 字段与默认；测试 TableKeepWholeTest.java:119-164 三档边界 ‹CERTAIN›〕
+- **REQ-CT-02**：TABLE 原子单元 > tableKeepWholeChars 时按既有 splitTableByRow 行组切分且每个子片复制表头，行组长度仍为 chunkLength（阈值来源变为独立配置，机制不变）；行组边界的溢出触发行并入下一行组（内容守恒）——原实现在每个行组边界丢弃一行数据，增补时修复并以此处记录偏离：「行为与现状一致」按机制口径理解，不含数据丢失（代裁，用户可推翻）。〔证据：ChunkingServiceImpl.java:1373-1377 行组切分派、1443-1447 边界行并入；测试 TableKeepWholeTest.java:145-164 全量守恒断言 ‹CERTAIN›〕
+- **REQ-CT-03**：excel_row 策略豁免维持（ADR-0012-EXCEL-ROW-SLICE-AT-PARSE 切片自包含，handleAtomicOverflow 在调用点整体跳过，整片阈值不触达）；阈值变更对 parent_child 策略自动生效（parent_child 经 structuralChunk 同路径，子片=整表 ≤ 阈值）。适用策略：rule_fixed / structure_aware / parent_child。〔证据：ChunkingServiceImpl.java:1226-1230 excel_row 豁免与调用点；测试 TableKeepWholeTest.java:181-206、ExcelRowChunkingTest.java:101-114 对照 ‹CERTAIN›〕
+- **REQ-CT-04**：阈值对所有适用策略零 DDL——advanced JSON 字段承载（chunk.tableKeepWholeChars），StrategyConfigResolver 三层合并按既有惯例映射，未配置回退默认 5000；前端策略表单暴露该字段登记后续（不入本链）。〔证据：ParseStrategyConfig.java:68-76、StrategyConfigResolver.java:124 ‹CERTAIN›〕
+
 ## 5. 非功能约束（仅代码/配置可证） {#constraints}
 
 - **NFR-1（鉴权门槛）**：分片读操作要求 KB 角色 viewer+，写操作（创建/更新/删除/批量删除）要求 editor+，由 @KbAuth 切面统一判定（判定协议归 iam）。〔证据：ChunkController.java:42,51,57,63,70,77,85 ‹CERTAIN›〕
@@ -152,13 +164,16 @@
 - [ ] 索引位移导致 auto 分片 id 变化时，图谱 chunk 节点 id 同步改名、向量按新 id 重嵌入重插（REQ-G03）
 - [ ] 新增分片在文件图谱开关开启时自动触发增量图谱构建补齐（REQ-G04）
 - [ ] 向量化输入固定为 content+headingPath+fileName 拼接，embedding 失败按批重试 3 次后纯文本落库（REQ-G05）
+- [ ] TABLE 原子单元 ≤ tableKeepWholeChars（默认 5000，4999/5000 边界整片保留、5001 行组切）时整片保留不受 chunkLength 约束，超阈值行组切每子片复制表头且数据行全量守恒（REQ-CT-01、REQ-CT-02）
+- [ ] excel_row 策略切片不被整片阈值路径触达（豁免维持），parent_child 策略整表子片自动达成 ≤ 阈值（REQ-CT-03）
+- [ ] 未配置 tableKeepWholeChars 回退默认 5000（零 DDL，advanced JSON 承载），阈值误设超大值时 20000 护栏强制行组切，CODE/公式分支行为不变（REQ-CT-01、REQ-CT-04）
 
 ## 7. 测试策略 {#testing}
 
 经由公共接口（ChunkService 七方法、ChunkingService 五算法、ParentChunkAssembler.assemble、re-chunk 编排入口）测试，优先级：
 
 1. **父子装配语义**（ParentChunkAssembler 纯函数，无外部依赖，最高性价比）：连续同路径聚合、超长二次切分、aggLevel 截断、空路径归组、单分片不聚合。现有 7 个单测已覆盖主干（ParentChunkAssemblerTest.java:16-153），补 aggLevel=H1/H2/H3 用例。
-2. **算法族边界**（ChunkingServiceImpl + mock StrategyConfigResolver/EmbeddingService，mock 仅在系统边界）：tableMode 豁免、标题延迟合并、overlap 死循环防护、语义切片三重回退、时间比例分配。现有 ChunkingServiceImplTest（21 例）+ TableModeIgnoreTest（5 例）覆盖主干。
+2. **算法族边界**（ChunkingServiceImpl + mock StrategyConfigResolver/EmbeddingService，mock 仅在系统边界）：tableMode 豁免、标题延迟合并、overlap 死循环防护、语义切片三重回退、时间比例分配。现有 ChunkingServiceImplTest（21 例）+ TableModeIgnoreTest（5 例）+ ExcelRowChunkingTest（5 例，REQ-CT 后对照口径 >5000 阈值）+ TableKeepWholeTest（9 例，整片阈值三档边界/配置覆盖/豁免/护栏/守恒）覆盖主干。
 3. **三库一致性**（ChunkService，mock Milvus/Embedding/GraphStore/MessagePublisher——均为真缝/系统边界）：删除级联三分区清理、编辑重嵌入删旧插新、索引位移的图谱改名、向量失败降级记账。**现状无测试，为最大缺口**（ChunkServiceImpl 无对应测试类）。
 4. **重切编排**（FileServiceImpl.reChunkFile + reconcileManualChunks）：manual 保留、向量选择性删除、对账重排、状态守卫——现状无测试，缺口。
 5. **HITL 人工确认**：父分片聚合层级的产品语义（H1/H2/H3 截断观感）、纯表格文档判定的字符阈值（100/1000，ChunkingServiceImpl.java:983-987）是否符合真实 Excel 解析样本。
