@@ -9,8 +9,8 @@ updated: 2026-11-17
 satisfies: [REQ-A01, REQ-A02, REQ-A03, REQ-A04, REQ-A05, REQ-B01, REQ-B02, REQ-B03, REQ-B04, REQ-B05, REQ-B06, REQ-C01, REQ-C02, REQ-C03, REQ-C04, REQ-D01, REQ-D02, REQ-D03, REQ-D04, REQ-D05, REQ-D06, REQ-D07, REQ-D08, REQ-D09, REQ-D10, REQ-E01, REQ-E02, REQ-E03, REQ-E04, REQ-E05, REQ-F01, REQ-F02, REQ-F03, REQ-F04, REQ-F05, REQ-F06, REQ-G01, REQ-G02, REQ-G03, REQ-G04, REQ-G05]  # 世代 spec 未受管，REQ id 由 spec 层声明；逐条映射见追溯节
 decisions: []  # 核心裁决 ADR-0001（绑定-重切一致）与图谱存储唯一实现的原重构版 adr 文件缺失（design 文档 §6 载要点）；重建 adr 后回填
 declares: []  # ChunkController 7 端点等 HTTP 形态归 docs/interfaces.md；本模块暂无新增外部错误码（contract 阶段补充）
-hash: "8a035e87e9f3"
-summaryHash: "8a035e87e9f3"
+hash: "c8f419a9545c"
+summaryHash: "c8f419a9545c"
 ---
 
 # 分片管理（chunk-management）— 模块设计
@@ -303,6 +303,7 @@ batchDelete: 跨库/不存在 id 静默过滤；父级联；不做索引重排�
   滑窗向量按窗口位置对齐、计数失配回退规则分片、MIN_CHUNK_SIZE=150 碎片合并。旧玩具句子 mock（3 向量对 19 单元）触发计数失配回退得 1 片。
   已按新契约重写：窗口位置对齐的向量列表（19/12 个、主题边界对齐断点），并加长句至 ≥150 字符防碎片合并折回单片。
   另修复 IngestionQaHookTest 预存编译破损：IngestionConsumer 增 MarkdownService 依赖后构造调用未跟上，补第 15 位 null。
+- **跨页续表合并（2026-11-30 REQ-CT-05~07，用户「继续都做」授权实施，设计自裁可推翻）**：动因是鲜活农产品通知附件对照表跨 3~4 页被切成多片。落位取**解析期**（parsePdf 装配后、序列化前）而非分片期——合并后的表是一个语义单元，应在 DocNode 层就是一张表，parsed.md 与分片同源；放分片期会让通用分片器背上版面语义。判定在业界三要素之上**加严为「表头一致」**（Reducto 警告「列数相同 ≠ 同一张表」），代价是续页无表头的表 v1 不并（登记后续）；AI 分片工作流自有的 tryMergeTable 仍是「同列数即并」，其输入现已是合并后的单表，该风险路径不再触发。页码溯源：DocNode 新增可空 pageEnd，ChunkBuilder 记末页、pageRange 输出首页-末页（原逻辑记「首页-当前页」，页码单调时等价）；行组子分片继承整表范围不细化。**前置缺陷顺手修**：三条页眉脚清理路径会把页首带的表格行当页眉剥掉，反馈环实证位于页首的表整张消失（生产那份通知的表头只是差一页没到 30% 阈值才幸存）——表格行改为豁免。按 REQ-SC-D10 升载荷 v3。测试 CrossPageTableMergeTest 7 例 RED 6→GREEN 7，chunking/parser 相关全量 348/348 零回归；几何链路续表由同一合并函数覆盖，未单独建真 PDF 文字层用例。
 - **表格整片阈值增补（2026-11-29 REQ-CT，grill 批次 1）**：advanced 增 `chunk.tableKeepWholeChars`
   （Integer，初始化默认 5000 对齐既有 advanced 字段惯例，StrategyConfigResolver setIfPresent 映射，零 DDL）；
   handleAtomicOverflow 表格分支改「min(阈值, 护栏 20000) 整片判定先于 maxLen」——护栏为设计常量，
@@ -355,6 +356,9 @@ SyncStep 收敛 try-warn 样板。
 
 - ChunkingService（五族算法与分发）→ REQ-D01~REQ-D10
 - ChunkingServiceImpl（表格整片阈值：min(阈值,护栏) 整片判定 + 行组守恒，2026-11-29 增补）→ REQ-CT-01~REQ-CT-04
+- 跨页续表合并（DocumentParserImpl.mergeCrossPageTables，解析期装配后序列化前，2026-11-30 增补）→ REQ-CT-05
+- 表格行豁免页眉脚清理（DocumentParserImpl 三路径，宿主增量指针）→ REQ-CT-06
+- 载荷升 v3（ParseArtifactCacheImpl.PAYLOAD_VERSION，pageEnd 投影）→ REQ-CT-07
 - StorageService（落库/向量化）与缝 3（embedding 模型路由）→ REQ-G01、REQ-G05
 - ChunkService（list/getById/getCount）→ REQ-A01~REQ-A05
 - ChunkService（create/delete/batchDelete）→ REQ-B01~REQ-B06

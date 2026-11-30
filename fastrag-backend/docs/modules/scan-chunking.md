@@ -9,8 +9,8 @@ updated: 2026-11-29
 satisfies: [SPEC-SCAN-CHUNKING]
 decisions: [ADR-0014-PARSE-ARTIFACT-CACHE]
 declares: []  # 无新错误码：缓存/判定故障全部走降级 warn（conventions.md §3），不新增线上码
-hash: "05183bfb2c3d"
-summaryHash: "05183bfb2c3d"
+hash: "ac50c8497949"
+summaryHash: "ac50c8497949"
 ---
 
 ## 职责 {#responsibility}
@@ -193,6 +193,7 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
   - **F03 OCR 表格低置信标记**：ParseResult.ocrPageNumbers（内存承载，parsePdf 填充 1-based 扫描页集合，缓存载荷随行投影——增量字段不升 v，旧载荷缺项 → 标记跳过优雅降级）；IngestionConsumer 4.2（reviewAndAdjust 之后，审查调整后的最终分片才携带准确页码/类型）对 chunkType=table × 页码命中写 `{"ocrTableLowConfidence":true}` → ChunkData.extractionResult（内存新增承载字段）→ StorageServiceImpl 透传 kb_chunk.extraction_result 既有列，零 DDL。已知共存边界：该列同时是图谱提取结果缓存（GraphBuildConsumer markChunkGraphState）——图谱构建写入真实抽取 JSON 会覆盖标记（标记为治理元数据，接受覆盖语义，登记后续如需合并承载再演进）。
 - **键派生不含原始 strategyId（内容寻址细化）**：键构成 = 字节 SHA256 + 八字段规范化 + llmModel + 有效解析方法（契约「同策略侧参数」）——原始 strategyId 不入键，不同策略 id 在同 llmModel/同解析方法下共享条目；parseMethod="default" 按扩展名派发归一（与 DocumentParserImpl.parse 同规则），故 "default" 策略与显式同方法策略为等价键（ParseArtifactCacheTest 键矩阵 12 变体钉住构成项各自失效）。
 - **2026-11-29 诊断增量（/idd-diagnose，三联缺陷修复 → REQ-SC-E01~E03）**：S7 真实扫描件 HITL（20 页部令）实证 DeepSeek-OCR 输出为 Markdown/LaTeX 形态，解析器纯文本假设三处失配——①伪影穿透：# 标记破坏编号锚定（真标题「## 第一章」「# 第四章」漏判）、\text{—— 11 ——}/\(4.2\)/\[ - 2 - \] 入文；②OCR 硬换行段首行（第X条…）命中 isPdfTitleRow 无条件编号路径误判 HEADING，且续行合并的结构行豁免引用同一判定 → 「豁免出合并→坐实标题」正反馈（5 假标题进 headingPath）；③中文章节无 level 映射 + 无 level-1 锚 → updateHeadingPathByText（ChunkingServiceImpl.java:1007-1011，size>=level 弹栈）把第三章/第五章嵌套为第二章之子（headingPath 世系塌陷）。修复三件：stripOcrMarkdown 入口归一化（E01）/ isOcrTitleRow 编号白名单收窄（E02，主循环与合并豁免两处同断；条级排除属 domain 裁决，可按文档域推翻）/ titleLevel 中文映射 章→1、节→2（E03）。反馈环 OcrMarkdownArtifactTest（生产同款 OCR 文本 + 空文字层真 PDF 全管线，RED 3/3 → GREEN 3/3，7s 确定性）；knowledge 全量 306/306 零回归（几何链路/ai-chunking isPdfTitleLikeLine 零影响实证）。遗留观察：跨页断句不合并（快照 #5 页内设计边界）在法规连续文体上代价显性化——选择性跨页合并登记后续复盘。
+- **REQ-SC-D10 首次执行（2026-11-30）**：跨页续表合并与表格行豁免页眉脚清理上线，解析产物随之改变，载荷版本按纪律升至 v3（PAYLOAD_VERSION 版本史第三条）。页眉脚清理三路径的表格行豁免是对 C01/C02 的行为收紧——原实现把页首带的表格行当页眉剥掉（表头被数据行顶替、表整张消失），需求与证据见 chunk-management spec §4.9 REQ-CT-06。
 - **2026-11-29 诊断（载荷版本未随解析行为升版 → REQ-SC-D10）**：批次 5 增量改了解析行为（E04 array 归一化 / B05 跨页合并）但 PAYLOAD_VERSION 仍为 1——原注释只把升版绑定「schema 变更」，漏了「schema 不变但产物变了」。修复前构建写入的 v1 条目因此仍被判有效：鲜活农产品通知同字节重传后，array 残渣与旧构建产物逐字相同（含相同 OCR 错字），E04 修复对其不生效。反馈环：E04 探针（生产页 7 真实 OCR 文本直探 stripOcrMarkdown，零残留 → 代码有效）+ v1 脏载荷回归（RED：命中并原样返回残渣 → 升 v2 后 GREEN）。修法：PAYLOAD_VERSION 1→2，历史 v1 条目一次性失效；既有测试载荷改经 atCurrentVersion 对齐当前版本。「同版本缺 ocrPageNumbers 仍命中」用例语义随之更新（只测重建容错）。**纪律**：今后任何改变 ParseResult 产物的解析器变更，PR 必须同时升 PAYLOAD_VERSION。
 
 ## 边界设计 {#seam}
@@ -210,6 +211,7 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
 - 续行合并连字符拼接与几何链路不启用 → REQ-SC-B03、REQ-SC-B04
 - 页眉脚位置兜底（OCR 页数 <2 时替换频次法 no-op，12%/87% 同源口径）→ REQ-SC-C01
 - 多页扫描件频次法行为保持（兜底不启用）→ REQ-SC-C02
+- 表格行豁免页眉脚清理（chunk-management REQ-CT-06，2026-11-30）：C01 位置兜底与 C02 频次法对表格形态行不再剥离
 - 解析产物缓存键构成与内容寻址自然失效 → REQ-SC-D01、REQ-SC-D07
 - 缓存命中旁路与视频切片依赖 → REQ-SC-D02、REQ-SC-D03
 - 缓存 best-effort 写入与写失败降级 → REQ-SC-D04、REQ-SC-D05

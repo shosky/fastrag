@@ -18,6 +18,8 @@
 - **权限体系**：@KbAuth 判定协议归 iam（复用，不重新定义）。
 - **parent_child 超阈值双粒度聚合（登记后续）**：TABLE 原子单元 > tableKeepWholeChars 时「子行组 + 父整表」双粒度需扩展 ParentChunkAssembler 映射语义——本链阈值变更在 parent_child 下仅达成「子片=整表 ≤ 阈值」（REQ-CT-03），双粒度聚合登记后续（2026-11-29 grill 批次 1：样本最大表 ~3K 未触发）。
 - **嵌入窗口感知（v1 不做）**：按绑定嵌入模型的窗口自动适配 tableKeepWholeChars 需跨层传递 kbId/模型上下文（分片服务无此依赖），登记后续；**绑定小窗口嵌入模型时须同步调低该阈值**。
+- **续页无表头的续表（登记后续）**：REQ-CT-05 要求表头一致才并，续页首行即数据（无重复表头）的表 v1 不并——需列对齐校验才能可靠判定，本链不做。
+- **行组子分片的页码精度（登记后续）**：合并表超阈值行组切后，各子分片继承整表的 pageRange（如 13-15），不细化到行组所在页——行到页映射不在 DocNode 内，本链不做。
 - **巨型文本未切（独立诊断）**：chunk_13 型巨型文本单片未切（同文件 ChunkingServiceImpl 的文本切分保守保留面）与表格整片阈值同文件不同行为面，走独立 /idd-diagnose，不在 REQ-CT 范围。
 
 ## 3. 领域术语 {#terms}
@@ -116,6 +118,14 @@
 - **REQ-CT-03**：excel_row 策略豁免维持（ADR-0012-EXCEL-ROW-SLICE-AT-PARSE 切片自包含，handleAtomicOverflow 在调用点整体跳过，整片阈值不触达）；阈值变更对 parent_child 策略自动生效（parent_child 经 structuralChunk 同路径，子片=整表 ≤ 阈值）。适用策略：rule_fixed / structure_aware / parent_child。〔证据：ChunkingServiceImpl.java:1226-1230 excel_row 豁免与调用点；测试 TableKeepWholeTest.java:181-206、ExcelRowChunkingTest.java:101-114 对照 ‹CERTAIN›〕
 - **REQ-CT-04**：阈值对所有适用策略零 DDL——advanced JSON 字段承载（chunk.tableKeepWholeChars），StrategyConfigResolver 三层合并按既有惯例映射，未配置回退默认 5000；前端策略表单暴露该字段登记后续（不入本链）。〔证据：ParseStrategyConfig.java:68-76、StrategyConfigResolver.java:124 ‹CERTAIN›〕
 
+### 4.9 跨页续表合并与表格行豁免（2026-11-30 增补）
+
+> 动因（2026-11-29 鲜活农产品通知，通用文档策略）：附件对照表跨 3~4 页，每页各自成片且各带一份重复表头，同一张表被切成多片，检索命中后拿不到全表。业界八个主流解析工具中仅 MinerU 默认合并跨页表，续表判定三要素（页相邻 + 两表之间仅隔页眉/页脚 + 列数一致）三方一致，本增补据此落地于标准摄入管线。
+
+- **REQ-CT-05**：parsePdf 逐页装配后、序列化前，应对跨页续表合并为一张表——判定条件四者同时成立：两 TABLE 节点在节点序列上相邻（页眉/页脚/页码已先剥离，相邻即两表之间无正文）、续表页码大于前表末页、列数一致、表头归一化后一致（去空白含全角空格、全角冒号归一、统一大小写；扫描件 OCR 续页通常重复表头）。命中则续表行并入前表并丢弃重复表头，链式可并多页；合并表以 `DocNode.pageEnd` 记末页，分片 pageRange 输出「首页-末页」。合并后的表仍受 REQ-CT-01/02 约束（≤ 阈值整片、> 阈值行组切且每片带表头）。保守不并：表头不一致（列数相同不等于同一张表，同列数的两张不同表不得误并）。〔证据：DocumentParserImpl.java:280 调用点、803-821 mergeCrossPageTables、823-831 判定；DocNode.java:28 pageEnd；ChunkingServiceImpl.java:1776 updatePage 页范围；测试 CrossPageTableMergeTest.java:102-176 ‹CERTAIN›〕
+- **REQ-CT-06**：页眉/页脚清理应对表格形态行豁免——markdown 表行（竖线开头）与 tab 列行既不计入页眉页脚频次，也不因位于页首/页尾带而被剥离；三条清理路径（几何链路频次法、OCR 多页频次法、OCR 单页位置兜底）一致。理由：续表的表头与分隔行每页都在页首区，按频次或位置会被误判为页眉——表头被数据行顶替甚至整张表消失（增补前反馈环实证：位于页首带的表 0 个 TABLE 节点存活）。已知代价：本身即 tab 分隔的真页眉不再被剥离（极罕见）。〔证据：DocumentParserImpl.java:786 isTableRowLine、410/860/942/958 三路径豁免点；测试 CrossPageTableMergeTest.java:179-200 ‹CERTAIN›〕
+- **REQ-CT-07**：本增补改变 ParseResult 产物，解析产物载荷版本须同步升版至 v3（REQ-SC-D10 首次执行）——旧条目是未合并的逐页表，不升版则同字节文件命中旧产物、合并对其不生效。〔证据：ParseArtifactCacheImpl.java:58 PAYLOAD_VERSION = 3；ParseArtifactCacheTest pageEnd 往返 ‹CERTAIN›〕
+
 ## 5. 非功能约束（仅代码/配置可证） {#constraints}
 
 - **NFR-1（鉴权门槛）**：分片读操作要求 KB 角色 viewer+，写操作（创建/更新/删除/批量删除）要求 editor+，由 @KbAuth 切面统一判定（判定协议归 iam）。〔证据：ChunkController.java:42,51,57,63,70,77,85 ‹CERTAIN›〕
@@ -167,6 +177,9 @@
 - [ ] TABLE 原子单元 ≤ tableKeepWholeChars（默认 5000，4999/5000 边界整片保留、5001 行组切）时整片保留不受 chunkLength 约束，超阈值行组切每子片复制表头且数据行全量守恒（REQ-CT-01、REQ-CT-02）
 - [ ] excel_row 策略切片不被整片阈值路径触达（豁免维持），parent_child 策略整表子片自动达成 ≤ 阈值（REQ-CT-03）
 - [ ] 未配置 tableKeepWholeChars 回退默认 5000（零 DDL，advanced JSON 承载），阈值误设超大值时 20000 护栏强制行组切，CODE/公式分支行为不变（REQ-CT-01、REQ-CT-04）
+- [ ] 五页同表头续表合并为一张表（行数守恒、重复表头不重复、pageRange 覆盖全跨页范围），表头不一致/同页相邻/中间隔正文的表不误并，合并表超阈值时行组切且每片带表头（REQ-CT-05）
+- [ ] 页首/页尾带内的表格行不被页眉脚清理剥离（多页频次法与单页位置兜底），表头不被数据行顶替、表不消失（REQ-CT-06）
+- [ ] v2 及更早的载荷条目命中时按未命中回退，跨页合并后的节点 pageEnd 经缓存往返不丢（REQ-CT-07）
 
 ## 7. 测试策略 {#testing}
 
