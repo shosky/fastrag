@@ -230,6 +230,16 @@ ParseStrategyServiceImpl.validateExcelRowParams(advanced, extensions):   # 保�
   rows ≥ 1（缺省 100，无上限硬校验）                                      # ERR-PS-ROWS-PER-SLICE
 
 StrategyConfigResolver: chunk.excelRow 嵌套组逐项容错合并；strategy=excel_row 且组缺失时归一化补默认（rowsPerSlice=100）
+
+# 扩展名自动匹配归一（2026-11-30 增量，REQ-C05/C06）
+resolveByExtension(kbId, ext):                          # 查询口（ParseStrategyServiceImpl）
+  all = KB级策略（file_id is null，REQ-C02 同口径）
+  extWithDot = normalizeExt(ext)                        # trim + 补点 + 小写（REQ-C05）
+  级1 默认+扩展名命中 → 级2 扩展名命中 → 级3 默认 → 级4 首个 → 全无 null   # REQ-C06 与摄取口同序
+matchesExtension(json, extWithDot):                     # 双侧一致：存储值 trim+小写后比较，存储值不改
+  损坏 JSON → 视为不匹配（容错同摄取口）
+resolveStrategy(kbId, extension)（FileServiceImpl，私有）: 同四级；比较键 ("."+extension).toLowerCase()
+upload(): extension = FileUtil.extName(name).toLowerCase()   # 入库归一（REQ-C05；存量数据不迁移）
 ```
 
 **Decisions & Deviations**（实现相对 design/契约的偏差与补充裁决）：
@@ -240,6 +250,9 @@ StrategyConfigResolver: chunk.excelRow 嵌套组逐项容错合并；strategy=ex
 - **REQ-H09 守卫落点在解析侧**（parse() 分发前降级 default 路径）：非 Excel 文件走 parseExcel 会 POI 崩溃，必须在解析前拦截；消费端分派无需改动——excel_row 落默认分支（有节点走 structuralChunk）自然承接。
 - **REQ-H13/QA 回退通道守护未自动化**：loadExtractChunks 为私有方法且无集成 harness，行为零改动（chunkType=table 分片天然入选），由 ExcelRowChunkingTest 的 chunkType 断言与查询条件代码实读保障；**零 DDL 对账**同理由「不新增迁移」构造保证。
 - **S11 预览一致性**由同路径构造保证（preview 与摄取共用 parse(strategy)→parseExcelContent），不设独立端点用例。
+- **REQ-C05 只归一比较侧与入库侧**（2026-11-30）：策略存储的 extensions 原值不动（存量库内大写值靠比较侧归一命中）；kb_file.extension 新入库即小写，存量不迁移。
+- **REQ-C06 查询口重写保签名兼容**：方法签名与调用方（ParseStrategyController /resolve）不变；空语义与摄取口一致（全无策略返回 null）。
+- **REQ-C07 模板收窄仅影响新建基线**：auto 模板 extensions 收窄 [.md/.txt/.csv] + 兜底描述；存量已建策略不迁移（三专用模板零变更）。
 
 ## Seam {#seam}
 
@@ -274,6 +287,10 @@ StrategyConfigResolver: chunk.excelRow 嵌套组逐项容错合并；strategy=ex
 - 模板四分类不变 → REQ-H12
 - 下游零适配（QA 回退通道与图谱单元组装不改动）→ REQ-H13
 - 解析期装配落点 → ADR-0012-EXCEL-ROW-SLICE-AT-PARSE
+- StrategyCrud (S)（查询口 resolveByExtension 四级回退对齐摄取口）→ REQ-C06
+- StrategyCrud (S)（匹配两侧大小写归一与 kb_file 入库小写）→ REQ-C05
+- 模板兜底语义（auto 模板 extensions 收窄）→ REQ-C07
+- 上传向导匹配预览接线（FileUploader.vue 选路预览）→ REQ-C03
 
 ## Code {#code}
 
@@ -289,9 +306,11 @@ StrategyConfigResolver: chunk.excelRow 嵌套组逐项容错合并；strategy=ex
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/parser/ExcelRowSlicer.java
   description: 按行切片纯函数助手——切分行数软目标 + 4800 字符硬上限（含表头）组装切片，单行超长硬切续段（REQ-H06 核心）
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/service/impl/ParseStrategyServiceImpl.java
-  description: 策略 CRUD 与保存期校验宿主（StrategyCrud (S)）；validateExcelRowParams 三入口校验落点（ERR-PS-* 对应面）
+  description: 策略 CRUD 与保存期校验宿主（StrategyCrud (S)）；validateExcelRowParams 三入口校验落点（ERR-PS-* 对应面）；查询口 resolveByExtension 四级回退与大小写归一（REQ-C05/C06）
 - path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/service/impl/FileServiceImpl.java
-  description: BindingGuard 四处守卫的实现宿主（IF-008 Implemented by；该文件主归属 file-ingestion 链）
+  description: BindingGuard 四处守卫的实现宿主（IF-008 Implemented by；该文件主归属 file-ingestion 链）；摄取口 resolveStrategy 四级回退、matchesExtension 归一比较与 upload 入库扩展名小写（REQ-C05/C06）
+- path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/controller/ParseStrategyTemplateController.java
+  description: 预定义策略模板宿主；auto 模板兜底语义收窄 [.md/.txt/.csv]（REQ-C07），三专用模板零变更
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/parser/ExcelRowSlicerTest.java
   description: 切片器纯函数测试——软目标封片/4800 硬上限/单行硬切/钳位/空输入（S8）
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/parser/ExcelRowSliceParseTest.java
@@ -303,7 +322,9 @@ StrategyConfigResolver: chunk.excelRow 嵌套组逐项容错合并；strategy=ex
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/ExtractionUnitAssemblerOversizeTest.java
   description: 图谱下游守护——4800 切片独占抽取单元不截断（S11，REQ-H13）
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/controller/ParseStrategyTemplateControllerTest.java
-  description: 模板四分类现状断言——不含 excel_row 模板（S11，REQ-H12）
+  description: 模板四分类现状断言（不含 excel_row 模板，REQ-H12）+ auto 模板收窄断言（REQ-C07）
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/service/impl/ParseStrategyServiceImplTest.java
-  description: 保存校验测试——ERR-PS-* 四码用例化 + 生效值校验 + 文件级同族（S7，既有 7 例全保留）
+  description: 保存校验测试（ERR-PS-* 四码用例化 + 生效值校验 + 文件级同族）+ 查询口四级回退与归一用例（REQ-C05/C06）
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/service/impl/FileServiceAutoMatchAlignTest.java
+  description: 摄取口归一与双口径对齐测试——大写扩展名命中/入库小写/同 (kbId,ext) 同结果四级矩阵/空库 null（REQ-C05/C06）
 ```

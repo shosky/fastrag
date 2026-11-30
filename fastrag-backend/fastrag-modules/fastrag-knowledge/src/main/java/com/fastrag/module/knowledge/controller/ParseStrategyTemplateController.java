@@ -15,7 +15,8 @@ package com.fastrag.module.knowledge.controller;
  *
  * <p>模板类型：
  * <ul>
- *   <li>auto  — 通用文档策略，支持 pdf/docx/doc/xlsx/xls/pptx/ppt/md/txt/csv，使用 default 解析方法</li>
+ *   <li>auto  — 通用文档策略（兜底语义，REQ-C07），仅覆盖无专用策略的类型 md/txt/csv，使用 default 解析方法；
+ *       pdf/office/音视频请使用对应专用策略</li>
  *   <li>pdf   — PDF 专用策略，仅支持 .pdf，使用 pdf 解析方法</li>
  *   <li>pptx  — PPT 专用策略，支持 .pptx/.ppt，使用 pptx 解析方法</li>
  *   <li>media — 音视频策略，支持常见音频与视频扩展名，使用 default 解析方法（按扩展名自动选择 ASR/视频解析）</li>
@@ -41,8 +42,8 @@ public class ParseStrategyTemplateController {
                 Map.of(
                         "key", "auto",
                         "name", "通用文档策略",
-                        "description", "自动识别文件类型，使用默认解析方法",
-                        "extensions", List.of(".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".md", ".txt", ".csv"),
+                        "description", "无专用策略类型使用；pdf/office/音视频请使用对应专用策略",
+                        "extensions", List.of(".md", ".txt", ".csv"),
                         "parseMethod", "default"
                 ),
                 Map.of(

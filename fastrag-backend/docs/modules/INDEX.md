@@ -3,7 +3,7 @@ name: modules group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # modules — group index
 
@@ -37,11 +37,10 @@ updated: 2026-11-29
 - Summary: 平台壳导航层前端——单列宽侧栏承载对话/构建/资源/管理四段，用户入口顶置下拉（含数据分析分组），顶栏铃铛接线既有通知中心；权限键冻结。
 - Status: draft
 
-### ParseStrategy
+### modules/parse-strategy.md
 
 - Path: `modules/parse-strategy.md`
-- Summary: 策略配置面唯一权威——CRUD 与绑定守卫、三层配置合并（IF-006~008）、Excel 按行切片（解析期装配，见 adr/0012）。
-- Status: draft
+- Summary: —
 
 ### Portal Frontend
 

@@ -383,4 +383,99 @@ class ParseStrategyServiceImplTest {
         BusinessException ex = assertThrows(BusinessException.class, () -> svc.create("kb_1", req));
         assertTrue(ex.getMessage().contains("必须配置表头起始行"));
     }
+
+    // ==================== 扩展名自动匹配归一（REQ-C05/C06，2026-11-30 增量） ====================
+
+    /** 构造知识库级策略（file_id 为空，自动匹配候选） */
+    private static KbParseStrategy strategy(String id, String name, String extensionsJson, int isDefault) {
+        KbParseStrategy s = new KbParseStrategy();
+        s.setId(id);
+        s.setKbId("kb_1");
+        s.setName(name);
+        s.setExtensions(extensionsJson);
+        s.setIsDefault(isDefault);
+        return s;
+    }
+
+    private void stubAll(KbParseStrategy... strategies) {
+        when(mapper.selectList(org.mockito.ArgumentMatchers.any())).thenReturn(List.of(strategies));
+    }
+
+    @Test
+    void 查询口大写扩展名命中不回退() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // Report.PDF 场景：入参 "PDF" 归一为 ".pdf" 后命中，不回退默认/首个（REQ-C05）
+        stubAll(strategy("s_pdf", "PDF 专用", "[\".pdf\"]", 0),
+                strategy("s_other", "其他", "[\".docx\"]", 0));
+        ParseStrategyDto dto = svc.resolveByExtension("kb_1", "PDF");
+        assertEquals("s_pdf", dto.getId());
+    }
+
+    @Test
+    void 查询口四级_默认加扩展名优先于非默认扩展名() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 级1：默认+扩展名 胜过 非默认扩展名命中（REQ-C06 级1）
+        stubAll(strategy("s_ext_nondefault", "非默认命中", "[\".pdf\"]", 0),
+                strategy("s_default_ext", "默认且命中", "[\".pdf\"]", 1));
+        assertEquals("s_default_ext", svc.resolveByExtension("kb_1", ".pdf").getId());
+    }
+
+    @Test
+    void 查询口四级_扩展名命中优先于不匹配的默认() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 级2：扩展名命中（非默认）胜过 默认但不含该扩展名（REQ-C06 级2）
+        stubAll(strategy("s_default_other", "默认不匹配", "[\".docx\"]", 1),
+                strategy("s_ext", "扩展名命中", "[\".pdf\"]", 0));
+        assertEquals("s_ext", svc.resolveByExtension("kb_1", ".pdf").getId());
+    }
+
+    @Test
+    void 查询口四级_默认兜底优先于首个() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 级3：全不匹配扩展名时 默认策略 胜过 首个策略（REQ-C06 级3）
+        stubAll(strategy("s_first", "首个", "[\".docx\"]", 0),
+                strategy("s_default", "默认", "[\".docx\"]", 1));
+        assertEquals("s_default", svc.resolveByExtension("kb_1", ".pdf").getId());
+    }
+
+    @Test
+    void 查询口四级_无默认时取首个() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 级4：无默认、全不匹配 → 首个策略（REQ-C06 级4）
+        stubAll(strategy("s_first", "首个", "[\".docx\"]", 0),
+                strategy("s_second", "第二", "[\".md\"]", 0));
+        assertEquals("s_first", svc.resolveByExtension("kb_1", ".pdf").getId());
+    }
+
+    @Test
+    void 查询口_全无策略返回null() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 空知识库 → null（运行时仅用系统默认配置，空语义与摄取口一致，REQ-C06）
+        stubAll();
+        assertNull(svc.resolveByExtension("kb_1", ".pdf"));
+    }
+
+    @Test
+    void 查询口_库内大写extensions值仍可命中且不改存储值() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 存量库内大写值（如 [".PDF"]）：归一比较命中，存储值不被修改（REQ-C05 只归一比较侧）
+        stubAll(strategy("s_legacy", "存量大写", "[\".PDF\"]", 0));
+        assertEquals("s_legacy", svc.resolveByExtension("kb_1", ".pdf").getId());
+    }
+
+    @Test
+    void 查询口_不带点入参归一后命中() {
+        ParseStrategyServiceImpl svc = new ParseStrategyServiceImpl(mapper, fileMapper);
+
+        // 入参不带点（"pdf"）归一为 ".pdf" 后命中（REQ-C05 归一口径与 ParseMethodRegistry 一致）
+        stubAll(strategy("s_pdf", "PDF 专用", "[\".pdf\"]", 0));
+        assertEquals("s_pdf", svc.resolveByExtension("kb_1", "pdf").getId());
+    }
 }

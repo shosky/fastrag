@@ -3,7 +3,7 @@ name: spec group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 # spec — group index
 
@@ -86,11 +86,10 @@ updated: 2026-11-29
 - Path: `spec/operation-analytics.md`
 - Summary: —
 
-### ParseStrategy
+### spec/parse-strategy.md
 
 - Path: `spec/parse-strategy.md`
-- Summary: 解析策略配置面：策略 CRUD/自动匹配/覆盖重切/冲突检测/advanced 合并，及 Excel 按行切片 excel_row。
-- Status: active
+- Summary: —
 
 ### spec/platform-config.md
 

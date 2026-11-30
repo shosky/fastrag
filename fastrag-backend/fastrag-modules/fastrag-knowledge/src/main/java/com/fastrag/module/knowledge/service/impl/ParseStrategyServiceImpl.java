@@ -126,16 +126,69 @@ public class ParseStrategyServiceImpl implements ParseStrategyService {
         mapper.updateById(e);
     }
 
+    /**
+     * 按扩展名解析匹配策略（REQ-C03 查询口）。
+     *
+     * <p>REQ-C06（2026-11-30）：与摄取口 {@code FileServiceImpl.resolveStrategy} 对齐为同一四级回退语义
+     * （默认+扩展名 → 扩展名 → 默认 → 首个；全无策略返回 null），消除同一 (kbId, ext) 两口径可选出不同策略的
+     * 双自动匹配实现语义不一致缺陷（原二级实现：扩展名命中依赖 DB 返回序、默认兜底仅次位）。
+     * 方法签名与调用方（ParseStrategyController /resolve）保持兼容。
+     *
+     * <p>REQ-C05：比较键与库内 extensions 值在比较前统一归一为带点小写，不改变策略存储原值。
+     */
     @Override
     public ParseStrategyDto resolveByExtension(String kbId, String ext) {
+        // 候选仅限知识库级策略（file_id 为空），文件级专属策略不参与自动匹配（REQ-C02 同口径）
         var all = mapper.selectList(new LambdaQueryWrapper<KbParseStrategy>()
                 .eq(KbParseStrategy::getKbId, kbId)
                 .isNull(KbParseStrategy::getFileId));
+        String extWithDot = normalizeExt(ext);
+        // 1. 默认策略且扩展名匹配
         for (var s : all) {
-            if (StrUtil.isNotBlank(s.getExtensions()) && JSONUtil.toList(s.getExtensions(), String.class).contains(ext))
+            if (s.getIsDefault() != null && s.getIsDefault() == 1
+                    && matchesExtension(s.getExtensions(), extWithDot)) {
                 return toDto(s);
+            }
         }
-        return all.stream().filter(s -> s.getIsDefault() == 1).findFirst().map(this::toDto).orElse(null);
+        // 2. 扩展名匹配（非默认）
+        for (var s : all) {
+            if (matchesExtension(s.getExtensions(), extWithDot)) {
+                return toDto(s);
+            }
+        }
+        // 3. 默认策略（不限扩展名）
+        for (var s : all) {
+            if (s.getIsDefault() != null && s.getIsDefault() == 1) {
+                return toDto(s);
+            }
+        }
+        // 4. 首个策略；全无返回 null（运行时仅用系统默认配置，与摄取口空语义一致）
+        return all.isEmpty() ? null : toDto(all.get(0));
+    }
+
+    /** 查询入参归一为带点小写（REQ-C05；兼容带点/不带点、含首尾空白的入参形态） */
+    private static String normalizeExt(String ext) {
+        if (ext == null) return null;
+        String e = ext.trim().toLowerCase();
+        if (e.isEmpty()) return null;
+        return e.startsWith(".") ? e : "." + e;
+    }
+
+    /**
+     * extensions JSON 数组是否包含归一后的扩展名（REQ-C05）：存储值原样不动，比较前统一 trim + 小写。
+     * 损坏 JSON 视为不匹配（与摄取口 matchesExtension 的容错一致）。
+     */
+    private static boolean matchesExtension(String extensionsJson, String extWithDot) {
+        if (StrUtil.isBlank(extensionsJson) || extWithDot == null) return false;
+        try {
+            for (String stored : JSONUtil.toList(extensionsJson, String.class)) {
+                if (stored == null) continue;
+                if (extWithDot.equals(stored.trim().toLowerCase())) return true;
+            }
+        } catch (Exception ignored) {
+            // 损坏 JSON：按不匹配处理，继续走后续回退级
+        }
+        return false;
     }
 
     /**

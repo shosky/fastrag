@@ -257,6 +257,9 @@ async function addFiles(files: File[]) {
   for (let i = startIndex; i < uploadFiles.value.length; i++) {
     simulateUpload(i) // 异步启动，不阻塞
   }
+
+  // 匹配预览：选定文件后按扩展名查询将使用的策略（REQ-C03，异步不阻塞上传）
+  filesToAdd.forEach(file => { void loadStrategyPreview(file.name) })
 }
 
 async function simulateUpload(index: number) {
@@ -417,11 +420,50 @@ async function loadQaModels() {
 }
 
 // --- 解析策略选项（从 useParseStrategy 取） ---
-const { strategies: strategyList, load: loadStrategies } = useParseStrategy(props.kbId || 'default')
+const {
+  strategies: strategyList,
+  load: loadStrategies,
+  resolveByExtension: resolveStrategyForExt,
+} = useParseStrategy(props.kbId || 'default')
 const strategyOptions = computed(() => [
   { label: '自动匹配（按扩展名）', value: '' },
   ...strategyList.value.map((s) => ({ label: `${s.name}${s.isDefault ? '（默认）' : ''}`, value: s.id })),
 ])
+
+// --- 匹配预览（REQ-C03/REQ-C06）：文件名 → 选路预览文案，选定文件后按扩展名查询将使用的策略 ---
+const strategyPreviewMap = ref<Map<string, string>>(new Map())
+
+function strategyPreviewText(name: string | null, byExt: boolean): string {
+  if (!name) return '将使用系统默认配置'
+  return `将使用：${name}（${byExt ? '扩展名命中' : '默认兜底'}）`
+}
+
+async function loadStrategyPreview(fileName: string) {
+  const m = /\.([A-Za-z0-9]+)$/.exec(fileName)
+  if (!m) return
+  const ext = `.${m[1].toLowerCase()}`
+  try {
+    const resolved = await resolveStrategyForExt(ext)
+    const byExt = !!resolved && (resolved.extensions || []).some(e => String(e).toLowerCase() === ext)
+    strategyPreviewMap.value.set(fileName, strategyPreviewText(resolved?.name ?? null, byExt))
+  } catch {
+    // 查询失败不打扰用户：摄取时后端仍按四级回退自动匹配
+  }
+}
+
+/** 步骤2 策略下拉旁的选路预览（自动匹配口径；多文件按策略聚合计数） */
+const strategyPreviewSummary = computed(() => {
+  if (selectedStrategyId.value) return ''
+  const counts = new Map<string, number>()
+  uploadFiles.value.forEach((f) => {
+    const t = strategyPreviewMap.value.get(f.name)
+    if (t) counts.set(t, (counts.get(t) || 0) + 1)
+  })
+  if (counts.size === 0) return ''
+  return [...counts.entries()]
+    .map(([t, n]) => (n > 1 ? `${t} · ${n} 个文件` : t))
+    .join('；')
+})
 
 // --- Step 2: Engine config ---
 const engineConfig = ref({
@@ -629,6 +671,7 @@ function resetState() {
   urlInput.value = ''
   processingMode.value = 'chunk'
   selectedStrategyId.value = ''
+  strategyPreviewMap.value.clear()
   contentLanguage.value = 'auto'
   fileEncoding.value = 'auto'
   processingPriority.value = 'normal'
@@ -946,6 +989,9 @@ watch(dialogVisible, (val) => {
               />
             </el-select>
             <span class="file-uploader__form-hint">选择"自动匹配"将根据文件扩展名自动选用对应策略</span>
+            <span v-if="strategyPreviewSummary" class="file-uploader__form-hint file-uploader__strategy-preview">
+              {{ strategyPreviewSummary }}
+            </span>
           </div>
 
           <!-- 处理方式 -->
@@ -1558,6 +1604,15 @@ watch(dialogVisible, (val) => {
     font-size: 12px;
     color: $text-secondary;
     margin-left: 8px;
+  }
+
+  // 匹配预览文案（REQ-C03）：策略下拉下方独立一行
+  &__strategy-preview {
+    display: block;
+    width: 100%;
+    margin-left: 0;
+    margin-top: 4px;
+    color: $color-primary;
   }
 
   &__no-password {

@@ -4,7 +4,7 @@ summary: 跨模块契约聚合视图——手写 Modules 分解图（design 拥�
 type: contract
 id: DOC-CONTRACT
 status: active
-updated: 2026-11-29
+updated: 2026-11-30
 ---
 
 # Contract Overview

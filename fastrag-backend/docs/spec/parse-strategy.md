@@ -4,7 +4,7 @@ summary: 解析策略配置面：策略 CRUD/自动匹配/覆盖重切/冲突检
 type: spec
 id: SPEC-PARSE-STRATEGY
 status: active
-updated: 2026-11-03
+updated: 2026-11-30
 hash: "db3d899f2617"
 summaryHash: "db3d899f2617"
 ---
@@ -26,6 +26,8 @@ summaryHash: "db3d899f2617"
 - **嵌入表格的按行切片**：PDF/DOCX/PPTX 内嵌 Excel 的表格提取复用 parseExcelContent 共享路径，不适用 excel_row；按行切片仅作用于独立 Excel 文件的解析。
 - **逐 Sheet 独立参数**：表头范围/切分起始行/切分行数按工作簿统一生效（REQ-H07），不提供 per-Sheet 覆盖配置。
 - **行区间元数据**：不在 kb_chunk 新增行区间列、不在 title 携带行区间标注（REQ-H10 沿用既有元数据，零 DDL）。
+- **存量扩展名大小写数据迁移**：kb_file.extension 与 kb_parse_strategy.extensions 的存量非小写值不做后台迁移（REQ-C05 已覆盖比较侧与新增入库侧归一，存量由用户自行修正）〔决议 2026-11-30，grill 批次 1〕。
+- **前端策略表单暴露 tableKeepWholeChars**：独立增量，不在自动匹配归一范围〔决议 2026-11-30，grill 批次 1〕。
 
 ## 3. 领域术语 {#terms}
 
@@ -54,12 +56,15 @@ summaryHash: "db3d899f2617"
 
 ### 4.3 扩展名自动匹配（Auto Match）
 
-叙述：未指定文档级覆盖时，文件按扩展名在知识库级策略中匹配解析策略。这是摄取管线的默认选路机制，也是删除策略/清除覆盖后的回退终点。〔注：仓库存在两处匹配实现，优先级语义不同，见 REQ-C03、REQ-C04 与仲裁说明。〕
+叙述：未指定文档级覆盖时，文件按扩展名在知识库级策略中匹配解析策略。这是摄取管线的默认选路机制，也是删除策略/清除覆盖后的回退终点。〔注：仓库存在摄取口（resolveStrategy）与查询口（resolveByExtension）两处匹配实现，2026-11-30 起统一为同一四级回退语义与大小写归一口径（REQ-C05、REQ-C06），原两口径可选出不同策略的不一致已消除。〕
 
 - **REQ-C01**：摄取路径的自动匹配按四级回退：默认策略且扩展名匹配 → 扩展名匹配（非默认）→ 默认策略（不限扩展名）→ 首个策略；全无则不绑定（运行时仅用系统默认配置）。〔证据：FileServiceImpl.java:916-952 ‹CERTAIN›〕
 - **REQ-C02**：自动匹配候选仅限知识库级策略（file_id 为空），文件级专属策略永不参与自动匹配，避免文档级覆盖污染其他文件的选路。〔证据：FileServiceImpl.java:920-924、FileServiceImpl.java:492-495 ‹CERTAIN›〕
-- **REQ-C03**：策略管理侧提供按扩展名解析匹配的查询口（先扩展名命中、后默认兜底），供前端上传向导/换绑对话框预览选路结果。〔证据：ParseStrategyServiceImpl.java:123-133、ParseStrategyController.java:54-55 ‹CERTAIN›〕‹CERTAIN（2026-09-24 深证：ParseStrategyServiceImpl.java:128-132 vs FileServiceImpl.java:925-947）›与 REQ-C01 的语义差异为已证事实：查询口为二级（按 DB 返回序首个扩展名命中 → 默认兜底），摄取侧为四级（默认+扩展名 → 扩展名 → 默认 → 首个）；同库多策略命中同一扩展名或全部无命中时两口径可选出不同策略。2026-09-24 复核：前端当前无活跃调用（仅 useParseStrategy.ts:59-65 封装与 FileManager.vue:89 未使用解构），「上传向导/换绑对话框预览」为设计用途而非现状。
+- **REQ-C03**：策略管理侧提供按扩展名解析匹配的查询口（语义对齐摄取口四级回退，见 REQ-C06），供前端上传向导/换绑对话框预览选路结果。〔证据：ParseStrategyServiceImpl.java:143-167、ParseStrategyController.java:54-55 ‹CERTAIN›〕‹CERTAIN（2026-09-24 深证：原实现 ParseStrategyServiceImpl.java:128-132 vs FileServiceImpl.java:925-947，查询口为二级、依赖 DB 返回序，与摄取口四级存在同 (kbId, ext) 可选出不同策略的差异——该差异由 REQ-C06 于 2026-11-30 消除）›前端接线现状（2026-11-30 更新）：上传向导 FileUploader.vue 已在选定文件后调用本查询口做选路预览（「将使用：{策略名}」，无命中显示「将使用系统默认配置」）；策略管理页无活跃调用（仅 useParseStrategy.ts 封装）。
 - **REQ-C04**：文件级回退语义——文件绑定的策略被删除后，该文件下次处理时自动回退到扩展名自动匹配，不阻断。〔证据：ParseStrategyServiceImpl.java:49-52、FileServiceImpl.java:207-220（requestedId 查无时 warn + 回退）‹CERTAIN›〕
+- **REQ-C05（扩展名大小写归一）**：扩展名自动匹配的两侧——摄取口 resolveStrategy/matchesExtension 与查询口 resolveByExtension——在比较前统一转小写（带点形式），大写扩展名文件（如 Report.PDF）命中对应策略不回退默认/首个；新文件入库时 kb_file.extension 字段一并归一小写。不改变策略存储中 extensions 的原值（仅归一比较侧与 kb_file 入库侧）；存量大小写数据不迁移，用户可自行修正。〔证据：FileServiceImpl.java:138-143（入库归一）、980-981（比较键归一）、1019-1031（matchesExtension 归一比较）；ParseStrategyServiceImpl.java:145、169-190（normalizeExt/matchesExtension 归一）‹CERTAIN›〕
+- **REQ-C06（双口径语义对齐）**：查询口 resolveByExtension 对齐摄取口四级回退语义（默认+扩展名 → 扩展名 → 默认 → 首个；全无策略返回 null，空语义与摄取口一致），消除同一 (kbId, ext) 两口径可选出不同策略的不一致；方法签名与调用方（ParseStrategyController.java:54-55 /resolve 端点）不变。〔证据：ParseStrategyServiceImpl.java:143-167 vs FileServiceImpl.java:978-1011 同序四级 ‹CERTAIN›〕
+- **REQ-C07（模板兜底语义）**：「通用文档策略」（auto）模板 extensions 收窄至无专用策略覆盖的类型（.md/.txt/.csv），描述改为「无专用策略类型使用；pdf/office/音视频请使用对应专用策略」；PDF/PPT/音视频三模板零变更。仅影响新用户建策略的基线，存量已建策略不迁移（用户可自行调整）。〔证据：ParseStrategyTemplateController.java:45-47（收窄后）、49-69（三模板未动）‹CERTAIN›〕
 
 ### 4.4 文档级覆盖与文件级专属策略
 
@@ -128,8 +133,8 @@ summaryHash: "db3d899f2617"
 
 - **字段必填性三层不一致（CERTAIN）**：DDL 层 name VARCHAR(128) NOT NULL（schema.sql:192）；知识库级服务层 name 必填且 ≤50（ParseStrategyServiceImpl.java:256-262）；文件级服务层 name 可空缺省「自定义」且无 50 上限（:174，仅 DDL 128 兜底）。同一 description 约束在两级行为相反：知识库级超 200 拒绝（:264-266），文件级超 200 静默截断（:175）。三层口径互不一致。〔前端表单层为第四层，R3 已实证（2026-09-24 补证：fastrag-frontend/src/views/knowledge/detail/parse-strategy.vue:142-144、531、542）〕‹CERTAIN（2026-09-24 补证）›KB 级表单 name 必填且 maxlength=50、description maxlength=200、extensions/parseMethod 必填——与知识库级后端校验对齐；三层不一致的真实差异面只在文件级服务层放宽路径，而唯一文件级调用方 StrategyChangeDialog.vue:150-157 固定传 name='自定义'、description='文件自定义分片策略'（远短于上限），当前无活跃触发面（仅 API 直调可触达）。
 - **死配置（CERTAIN）**：kb_compliance_rule 表（schema.sql:857-868）+ 实体（KbComplianceRule.java:24-29）+ mapper（KbComplianceRuleMapper.java）齐备，但全仓无任何 Service/Controller 读写（grep 实测，无消费者）。合规规则功能整体未实现。
-- **双自动匹配实现语义不一致（CERTAIN）**：resolveByExtension（扩展名命中不限默认优先、依赖 DB 返回序，ParseStrategyServiceImpl.java:128-131）与 resolveStrategy（默认+扩展名优先的四级回退，FileServiceImpl.java:920-947）并存，同一 (kbId, ext) 可能返回不同策略。
-- **扩展名大小写归一不贯穿（CERTAIN）**：ParseMethodRegistry.normalize 统一转小写（:94-97），但自动匹配两实现均直接拼接/包含比较不转小写（FileServiceImpl.java:918、ParseStrategyServiceImpl.java:129）——大写扩展名文件会失配回退。‹CERTAIN（2026-09-24 深证：FileServiceImpl.java:130、134——Hutool FileUtil.extName 保留原文件名大小写、原样入库无归一）›影响面确定：原文件名带大写扩展名（如 Report.PDF → 库存 "PDF"）在自动匹配中 equals(".PDF") vs 注册表小写 ".pdf" 失配，回退默认/首个策略；显式绑定文件不受影响。
+- **双自动匹配实现语义不一致（CERTAIN，已修复 2026-11-30 REQ-C06）**：resolveByExtension（扩展名命中不限默认优先、依赖 DB 返回序，原 ParseStrategyServiceImpl.java:128-131）与 resolveStrategy（默认+扩展名优先的四级回退，FileServiceImpl.java:920-947）并存，同一 (kbId, ext) 可能返回不同策略。修复：查询口重写为同序四级回退（ParseStrategyServiceImpl.java:143-167），差异消除。
+- **扩展名大小写归一不贯穿（CERTAIN，已修复 2026-11-30 REQ-C05）**：ParseMethodRegistry.normalize 统一转小写（:94-97），但自动匹配两实现均直接拼接/包含比较不转小写（原 FileServiceImpl.java:918、ParseStrategyServiceImpl.java:129）——大写扩展名文件失配回退。‹CERTAIN（2026-09-24 深证：FileServiceImpl.java:130、134——Hutool FileUtil.extName 保留原文件名大小写、原样入库无归一）›修复：比较两侧统一转小写（FileServiceImpl.java:980-981、1019-1031；ParseStrategyServiceImpl.java:145、169-190），入库侧归一小写（FileServiceImpl.java:138-143）；存量数据不迁移。
 
 ## 6. 验收清单 {#acceptance}
 
@@ -152,7 +157,10 @@ summaryHash: "db3d899f2617"
 - [ ] 元数据端点返回全部解析方法与受支持扩展名的唯一权威映射（REQ-B03）
 - [ ] 解析方法固定九种，扩展名统一以带点小写形式存储与比较（REQ-B04）
 - [ ] 摄取路径自动匹配按四级回退执行，全无策略时不绑定（运行时仅用系统默认配置）（REQ-C01）
-- [ ] 策略管理侧按扩展名解析匹配的查询口可用（先扩展名命中、后默认兜底）（REQ-C03）
+- [ ] 大写扩展名文件（Report.PDF）自动匹配命中对应策略不回退；新入库文件 extension 字段为小写（REQ-C05）
+- [ ] 查询口与摄取口对同一 (kbId, ext) 返回同一策略；查询口按四级回退（默认+扩展名 → 扩展名 → 默认 → 首个）执行，全无返回 null（REQ-C06）
+- [ ] auto 模板 extensions 恰为 [.md/.txt/.csv] 且描述为兜底语义；PDF/PPT/音视频三模板零变更（REQ-C07）
+- [ ] 策略管理侧按扩展名解析匹配的查询口可用（四级回退语义，见 REQ-C06）（REQ-C03）
 - [ ] 文件级策略名称可空缺省「自定义」、描述超长静默截断至 200 字符（REQ-D02）
 - [ ] 处理请求指定他库策略时告警并回退自动匹配，本库知识库级/文件级策略正常生效（REQ-D03）
 - [ ] 文件级自定义策略保存与重新分片在同一接口内原子完成，无「已保存未重切」中间态（REQ-E04）
@@ -177,8 +185,9 @@ summaryHash: "db3d899f2617"
 ## 7. 测试策略 {#testing}
 
 经公共接口重点测：①策略 CRUD 校验面（方法/扩展名兼容/必填/长度/overlap<chunkLength）——纯逻辑， mock mapper 层即可高密度覆盖；
-②默认策略唯一性与删除守卫——状态机断言；③自动匹配四级回退与两实现语义差异（回归锁定现状 + 差异用例显式标注意图）；
+②默认策略唯一性与删除守卫——状态机断言；③自动匹配四级回退与双口径语义对齐（REQ-C06：查询口与摄取口同 (kbId,ext) 同结果、各级顺序、大小写归一 REQ-C05：Report.PDF 命中不回退与入库小写）；
 ④绑定-重切一致性守卫（ADR-0001）——元数据改绑拒绝、三态换绑、真源覆盖、文件级保存即重切，mock MinIO/Milvus/GraphStore/MQ 系统边界；
 ⑤配置合并三层优先级与双格式兼容（已有 StrategyConfigResolverTest 基础上补齐 parse/index 组与旧平铺回退）；⑥文件级策略 upsert 与级联清理；
 ⑦按行切片（excel_row）——保存校验三参（1-based/区间≤5/切分起始行约束）与切分行数默认及下限。切片组装断言：表头逐片重复、4800 含表头硬上限、单行超长硬切续段带表头、软目标行数封片。多 Sheet 统一与不足跳过告警；非 Excel 运行时降级 rule_fixed。元数据沿用与零 DDL 断言（kb_chunk 列集不变）；预览与摄取同路径一致性。表格用例以 POI 内存构簿构造，不落盘 fixture。
+⑧模板兜底语义（REQ-C07）——auto 模板 extensions 恰为 [.md/.txt/.csv]、三专用模板零变更断言。
 禁忌：不 mock 内部模块（ChunkingService/DocumentParser 逻辑层），系统边界仅限 MinIO/Milvus/Neo4j/RabbitMQ/SysConfig 外部面。

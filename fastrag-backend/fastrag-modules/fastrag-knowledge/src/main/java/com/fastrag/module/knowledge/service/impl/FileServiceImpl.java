@@ -135,8 +135,11 @@ public class FileServiceImpl implements FileService {
             throw new RuntimeException("文件上传到存储失败", e);
         }
 
-        // 保存元数据
+        // 保存元数据（扩展名归一小写入库，REQ-C05；FileUtil.extName 保留原大小写，须显式归一）
         String extension = FileUtil.extName(file.getOriginalFilename());
+        if (extension != null) {
+            extension = extension.toLowerCase();
+        }
         KbFile f = new KbFile();
         f.setKbId(kbId);
         f.setName(file.getOriginalFilename());
@@ -974,7 +977,8 @@ public class FileServiceImpl implements FileService {
 
     private String resolveStrategy(String kbId, String extension) {
         try {
-            String extWithDot = "." + extension;
+            // 比较键归一小写（REQ-C05）：存量 kb_file.extension 可能保留原大小写（如 "PDF"），比较侧统一转小写
+            String extWithDot = ("." + extension).toLowerCase();
 
         // 1. 找扩展名匹配 + 默认策略（仅知识库级策略参与自动匹配，文件级专属策略排除）
         List<KbParseStrategy> all = strategyMapper.selectList(
@@ -1011,14 +1015,17 @@ public class FileServiceImpl implements FileService {
     }
 
     /**
-     * 判断扩展名是否在策略的 extensions JSON 数组中
+     * 判断扩展名是否在策略的 extensions JSON 数组中。
+     * 比较两侧统一转小写（REQ-C05）：不改变策略存储的 extensions 原值，仅归一比较。
      */
     private boolean matchesExtension(String extensionsJson, String extWithDot) {
         if (extensionsJson == null || extensionsJson.isBlank()) return false;
         try {
             JSONArray arr = JSONUtil.parseArray(extensionsJson);
             for (int i = 0; i < arr.size(); i++) {
-                if (extWithDot.equals(arr.getStr(i))) return true;
+                String stored = arr.getStr(i);
+                if (stored == null) continue;
+                if (extWithDot.equals(stored.trim().toLowerCase())) return true;
             }
         } catch (Exception e) {
             log.debug("Failed to parse extensions JSON: {}", extensionsJson);
