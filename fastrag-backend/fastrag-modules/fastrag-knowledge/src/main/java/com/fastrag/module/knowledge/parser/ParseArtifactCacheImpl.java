@@ -44,8 +44,18 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class ParseArtifactCacheImpl implements ParseArtifactCache {
 
-    /** 载荷 schema 版本（版本门禁：不符按未命中，REQ-SC-D02；格式演进旧条目自然孤儿化） */
-    static final int PAYLOAD_VERSION = 1;
+    /**
+     * 载荷版本（版本门禁：不符按未命中，REQ-SC-D02）。升版触发条件有二，缺一不可漏：
+     * <ol>
+     *   <li>载荷 schema 变更（投影字段增删改）——旧条目自然孤儿化；</li>
+     *   <li><b>任何改变 ParseResult 产物的解析器行为变更</b>——即便 schema 不变。旧条目是旧行为的
+     *       产物，不升版则同字节文件重传/重分片命中旧产物、修复对其不生效。</li>
+     * </ol>
+     * 版本史：v1 初版；<b>v2</b>（2026-11-29）——E04 array 归一化 / B05 选择性跨页合并 /
+     * E02·E03 标题判定上线后未升版，修复前构建写入的 v1 条目仍被判有效，生产实证
+     * （鲜活农产品通知 chunk_11 的 array 残渣与旧构建产物逐字相同），诊断后升 v2 使其失效。
+     */
+    static final int PAYLOAD_VERSION = 2;
     /** 缓存对象命名空间（内容寻址，独立于 {kbId}/{fileId}/ 业务前缀，REQ-SC-D07/D08） */
     static final String CACHE_NAMESPACE = "parse-cache";
 

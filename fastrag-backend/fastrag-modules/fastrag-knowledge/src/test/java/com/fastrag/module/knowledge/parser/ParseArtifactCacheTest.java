@@ -75,14 +75,19 @@ class ParseArtifactCacheTest {
         when(strategyMapper.selectById(eq("s1"))).thenReturn(strategy);
     }
 
+    /** 模板载荷以 "\"v\":1" 占位，运行时对齐当前载荷版本（升版不需逐个改字面量） */
+    private static String atCurrentVersion(String template) {
+        return template.replace("{\"v\":1,", "{\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ",");
+    }
+
     /** mock download 每次调用返回全新流（载荷字节；try-with-resources 会耗尽流） */
     private void mockPayload(String json) {
         org.mockito.Mockito.doAnswer(inv -> new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)))
                 .when(minioService).download(anyString());
     }
 
-    /** 手写 v1 pdf 载荷（节点投影：type/level/title/content/headers/rows/imageKey/pageNumber） */
-    private static final String PDF_V1_PAYLOAD = """
+    /** 手写 pdf 载荷（节点投影：type/level/title/content/headers/rows/imageKey/pageNumber；版本经 atCurrentVersion 对齐） */
+    private static final String PDF_PAYLOAD = atCurrentVersion("""
             {"v":1,"format":"pdf","parseResult":{
               "text":"# 标题\\n缓存正文内容。",
               "pages":12,
@@ -93,9 +98,21 @@ class ParseArtifactCacheTest {
                 {"type":"TABLE","level":null,"title":null,"content":null,"headers":["名称","数量"],"rows":[["苹果","3"]],"imageKey":null,"pageNumber":2}
               ],
               "segments":null
+            }}""");
+
+    /** 修复前构建（PAYLOAD_VERSION=1 时代）存入的 pdf 载荷——节点含 E04 归一化前的 array 残渣形态 */
+    private static final String PDF_V1_DIRTY_PAYLOAD = """
+            {"v":1,"format":"pdf","parseResult":{
+              "text":"（此件公开发布）附件1鲜活农产品品种目录begin{array}{|c|c|c|}hline text{类别}",
+              "pages":16,
+              "pageTitles":{"1":null,"2":null},
+              "nodes":[
+                {"type":"PARAGRAPH","level":null,"title":null,"content":"（此件公开发布）附件1鲜活农产品品种目录begin{array}{|c|c|c|}hline text{类别} & text{品种}","headers":null,"rows":null,"imageKey":null,"pageNumber":6}
+              ],
+              "segments":null
             }}""";
 
-    private static final String VIDEO_V1_PAYLOAD = """
+    private static final String VIDEO_PAYLOAD = atCurrentVersion("""
             {"v":1,"format":"video","parseResult":{
               "text":"转写全文",
               "pages":1,
@@ -103,7 +120,7 @@ class ParseArtifactCacheTest {
                 {"text":"第一段","startTime":0.0,"endTime":3.2},
                 {"text":"第二段","startTime":3.2,"endTime":7.5}
               ]
-            }}""";
+            }}""");
 
     // ==================== S4 缓存查询 ====================
 
@@ -111,7 +128,7 @@ class ParseArtifactCacheTest {
 
     @Test
     void 缓存查询_命中且产物完整时_返回重建ParseResult() {
-        mockPayload(PDF_V1_PAYLOAD);
+        mockPayload(PDF_PAYLOAD);
         ParseResult r = cache.load(baselineBytes, baselineOptions, "s1", "pdf");
         assertNotNull(r, "命中应返回重建 ParseResult");
         assertEquals("# 标题\n缓存正文内容。", r.getText());
@@ -134,7 +151,7 @@ class ParseArtifactCacheTest {
 
     @Test
     void 缓存查询_视频载荷时_时间戳分段无损往返() {
-        mockPayload(VIDEO_V1_PAYLOAD);
+        mockPayload(VIDEO_PAYLOAD);
         ParseResult rv = cache.load(baselineBytes, baselineOptions, "s1", "video");
         assertNotNull(rv, "video 白名单格式命中");
         assertEquals(2, rv.getSegments().size());
@@ -162,22 +179,37 @@ class ParseArtifactCacheTest {
 
     @Test
     void 缓存查询_产物损坏时_按未命中回退() {
-        // 三变体：非法 JSON / 版本 v=2 / parseResult 字段缺失
+        // 三变体：非法 JSON / 版本不符（非当前版本） / parseResult 字段缺失
         mockPayload("this is not json {{{");
         assertNull(cache.load(baselineBytes, baselineOptions, "s1", "pdf"), "非法 JSON 按未命中");
 
-        mockPayload(PDF_V1_PAYLOAD.replace("\"v\":1", "\"v\":2"));
-        assertNull(cache.load(baselineBytes, baselineOptions, "s1", "pdf"), "版本门禁 v=2 不符按未命中（对齐 layout.json 先例）");
+        mockPayload(PDF_PAYLOAD.replace("\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION, "\"v\":9999"));
+        assertNull(cache.load(baselineBytes, baselineOptions, "s1", "pdf"), "版本门禁不符按未命中（对齐 layout.json 先例）");
 
-        mockPayload("{\"v\":1,\"format\":\"pdf\"}");
+        mockPayload("{\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ",\"format\":\"pdf\"}");
         assertNull(cache.load(baselineBytes, baselineOptions, "s1", "pdf"), "parseResult 字段缺失按未命中");
+    }
+
+    // ========== [缓存查询] v1 载荷（修复前构建存入的产物）时 [不命中]（2026-11-29 诊断回归） ==========
+
+    /**
+     * 生产缺陷：PAYLOAD_VERSION 在解析行为变更（REQ-SC-E04 array 归一化 / B05 跨页合并）后未升，
+     * 修复前构建写入的 v1 载荷仍被判定有效——同字节文件重传/重分片命中脏产物，修复对其不生效
+     * （2026-11-29 21:26 实证：chunk_11 的 array 残渣与 19:37 旧构建产物逐字相同）。
+     * 判别面：v=1 字面载荷（节点含修复前残渣形态）必须按未命中回退，触发完整重解析。
+     */
+    @Test
+    void 缓存查询_v1载荷_修复前构建产物_不命中() {
+        mockPayload(PDF_V1_DIRTY_PAYLOAD);
+        ParseResult r = cache.load(baselineBytes, baselineOptions, "s1", "pdf");
+        assertNull(r, "v1 载荷为修复前构建产物，版本门禁应拒绝（不得复用 array 残渣）");
     }
 
     // ========== [缓存查询] 幂等同输入时 [同键]（契约不变量） ==========
 
     @Test
     void 缓存查询_幂等同输入时_同键() {
-        mockPayload(PDF_V1_PAYLOAD);
+        mockPayload(PDF_PAYLOAD);
         cache.load(baselineBytes, baselineOptions, "s1", "pdf");
         cache.load(baselineBytes, baselineOptions, "s1", "pdf");
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
@@ -191,7 +223,7 @@ class ParseArtifactCacheTest {
 
     @Test
     void 缓存查询_键构成项任一变化时_不同键() {
-        mockPayload(PDF_V1_PAYLOAD);
+        mockPayload(PDF_PAYLOAD);
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
 
         cache.load(baselineBytes, baselineOptions, "s1", "pdf"); // 基线
@@ -277,7 +309,7 @@ class ParseArtifactCacheTest {
                 "upload 至 parse-cache/{fileSha256}/{optionsModelHash}.json: " + key);
 
         String json = new String(streamCaptor.getValue().readAllBytes(), StandardCharsets.UTF_8);
-        assertTrue(json.contains("\"v\":1"), "载荷 v=1");
+        assertTrue(json.contains("\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ","), "载荷版本=当前版本");
         assertTrue(json.contains("\"text\""), "pdf 投影含 text");
         assertTrue(json.contains("\"pages\""), "pdf 投影含 pages");
         assertTrue(json.contains("\"pageTitles\""), "pdf 投影含 pageTitles");
@@ -346,17 +378,18 @@ class ParseArtifactCacheTest {
 
     @Test
     void 缓存查询_扫描页集合载荷时_往返重建() {
-        // v1 增量字段：旧载荷缺项 → 留空优雅降级（不标记）；新载荷 → 字段级重建
-        mockPayload("{\"v\":1,\"format\":\"pdf\",\"parseResult\":{"
+        // 增量字段：同版本载荷缺项 → 留空优雅降级（不标记）；带字段 → 字段级重建
+        // （2026-11-29 诊断升 v2 后，v1 载荷一律被版本门禁拒绝——见 v1 脏载荷回归；本用例只测重建容错）
+        mockPayload("{\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ",\"format\":\"pdf\",\"parseResult\":{"
                 + "\"text\":\"正文\",\"pages\":3,\"ocrPageNumbers\":[1,3]}}");
         ParseResult r = cache.load(baselineBytes, baselineOptions, "s1", "pdf");
         assertNotNull(r, "增量字段载荷命中");
         assertEquals(java.util.Set.of(1, 3), r.getOcrPageNumbers(), "扫描页集合往返重建");
 
-        mockPayload("{\"v\":1,\"format\":\"pdf\",\"parseResult\":{\"text\":\"正文\",\"pages\":3}}");
+        mockPayload("{\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ",\"format\":\"pdf\",\"parseResult\":{\"text\":\"正文\",\"pages\":3}}");
         ParseResult legacy = cache.load(baselineBytes, baselineOptions, "s1", "pdf");
-        assertNotNull(legacy, "旧 v1 载荷（无 ocrPageNumbers）仍命中");
-        assertNull(legacy.getOcrPageNumbers(), "旧载荷缺项留空（重分片标记跳过，优雅降级）");
+        assertNotNull(legacy, "同版本载荷（无 ocrPageNumbers）仍命中——重建容错");
+        assertNull(legacy.getOcrPageNumbers(), "缺项留空（重分片标记跳过，优雅降级）");
     }
 
     // ========== [缓存写入] 内容替换时 [自然指向新前缀]（REQ-SC-D07） ==========

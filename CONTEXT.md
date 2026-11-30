@@ -283,6 +283,7 @@
 16. E1 增量（批次 5）：多行 LaTeX array 形态（\[\begin{array}...\] 跨行解包 + \begin{array}/\end{array}/\hline 剥离 + \\ 行分隔转换行）并入 stripOcrMarkdown——现有单行 \[...\] 正则不命中页 8 实证形态。
 17. 跨页合并放宽（批次 5）：**选择性跨页合并**——前页末合并组无终结符 且 后页首行非结构行 → 拼接（页眉脚已先剥离，误拼风险低）；修订快照 #5「页内不跨页」边界（两份法规文体育页界断句实证：依法负责或/者参与、应当/在收到、机构/构应当）。
 18. preview 接入 IF-013（批次 5）：previewChunks 走解析产物缓存（同参数命中省重复 OCR，生产实证双跑）；注意键含 ParseOptions——preview 须使用文件绑定策略的 options 才与摄取同键（观测到的双跑 engine default/deepseek 异键属正确 miss）；缓存观测性随批修正（miss 文案区分「对象不存在」与真故障 + store 成功 INFO——两轮 run 均无法从日志确认 store 成功）。
+19. 载荷版本纪律（2026-11-29 诊断）：解析器行为变更（改变 ParseResult 产物）必须同步升 PAYLOAD_VERSION，即便 schema 不变——批次 5 增量（E04/B05）上线未升版，修复前构建的 v1 缓存条目仍被判有效，同字节文件重传后残渣原样复现；升 v2 使历史条目一次性失效，立为 REQ-SC-D10。
 
 ## 摄取编排韧性术语（2026-11-29 第 25 项特性 ingest-resilience，idd-grill 批次 1 起）
 

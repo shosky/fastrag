@@ -5,8 +5,8 @@ type: spec
 id: SPEC-SCAN-CHUNKING
 status: draft
 updated: 2026-11-29
-hash: "9ddb79f5169f"
-summaryHash: "9ddb79f5169f"
+hash: "9672632c7d24"
+summaryHash: "9672632c7d24"
 ---
 
 # 扫描件分片治理（scan-chunking）— 需求规格
@@ -79,6 +79,7 @@ OCR 输出按行切分，段落被打散成行级碎片，分片质量与父子�
 - **REQ-SC-D07**：当文件内容被替换（replaceOriginalFile 等）时，系统应因文件字节哈希变化自然指向新缓存键——旧产物失效无需主动失效动作，不出现跨内容命中的错配。〔证据：FileServiceImpl.java:280-314 replaceOriginalFile ‹CERTAIN›〕〔快照 #11/#12〕
 - **REQ-SC-D08**：当文件被永久删除时，系统应 best-effort 清理其关联缓存产物对象；清理失败仅记账不阻断删除，未清理的孤儿对象登记后续处置（本期不提供自动过期清理）。〔证据：FileServiceImpl.java:565-620 永久删除清理链 ‹CERTAIN›〕〔快照 #12〕
 - **REQ-SC-D09**：解析产物缓存应零 DDL——不新增 MySQL 表/列，`init-scripts/schema.sql` 与 SchemaInitializer 均无变更（产物持久化于对象存储）。〔快照 #9〕
+- **REQ-SC-D10**：当任何改变 ParseResult 产物的解析器行为发生变更时（即便载荷 schema 不变），载荷版本（PAYLOAD_VERSION）必须同步升版——旧版本条目按未命中回退、触发完整重解析。违反后果（2026-11-29 生产实证）：E04/B05 上线后未升版，修复前构建写入的 v1 条目仍被判有效，同字节文件重传后 array 残渣与旧构建产物逐字相同，修复对其不生效。〔证据：ParseArtifactCacheImpl.PAYLOAD_VERSION 版本史 + ParseArtifactCacheTest v1 脏载荷回归 ‹CERTAIN›〕
 
 ### E OCR 输出形态归一化（OCR Output Normalization）
 
@@ -130,6 +131,7 @@ OCR 输出按行切分，段落被打散成行级碎片，分片质量与父子�
 - [ ] replaceOriginalFile 内容替换后重分片走新键，不命中旧产物（REQ-SC-D07）
 - [ ] 永久删除后缓存对象 best-effort 清理；清理失败不阻断删除（REQ-SC-D08）
 - [ ] 本链 git diff 中 schema.sql 与 SchemaInitializer 零变更（REQ-SC-D09）
+- [ ] v1 载荷（修复前构建产物）命中时按未命中回退，不复用旧解析结果（REQ-SC-D10）
 - [ ] 生产同款 OCR 形态文本回归（# 标记/\text{}/\( \)）：真标题识别、无伪影入文（REQ-SC-E01，OcrMarkdownArtifactTest）
 - [ ] 生产同款 OCR 形态文本回归（硬换行条款）：无假标题、续行合并不被豁免（REQ-SC-E02，OcrMarkdownArtifactTest）
 - [ ] 章级标题为顶层兄弟——headingPath 无「章 > 章」嵌套（REQ-SC-E03）

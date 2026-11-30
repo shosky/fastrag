@@ -288,4 +288,39 @@ class OcrMarkdownArtifactTest {
                         && n.getContent() != null && n.getContent().contains("者参与，配合公安机关")),
                 "被并入前页的首行不应留在页 2（页号归前页的判别面）");
     }
+    // ========== [探针·2026-11-29 诊断] E04 对生产页 7 真实 OCR 文本 [array 零残留] ==========
+
+    /**
+     * 生产 OCR 原文（2026-11-29 19:37 日志页 7 逐字摘录，仅保留判别所需行）——区别于上方构造样本：
+     * 行首 {@code \\[} 紧贴 {@code \\begin}、行尾 {@code \\\\} 换行后再 {@code \\hline}。
+     * 结论面：stripOcrMarkdown 代码本身对该形态有效（零反斜杠残留）；生产复现的残渣来自
+     * 解析产物缓存命中的修复前构建载荷（见 ParseArtifactCacheTest 版本门禁回归）。
+     */
+    @Test
+    void E04_生产页7真实OCR文本_array零残留() {
+        String raw = """
+                附件1
+
+                鲜活农产品品种目录
+
+                \\[\\begin{array}{|c|c|c|}
+                \\hline
+                \\text{类别} & \\text{品种} & \\text{名称} \\\\
+                \\hline
+                白菜类 & 大白菜, 普通白菜, 莱菔 \\text{莱苔} & \\\\
+                \\hline
+                甘蓝类 & 菜花, 芥蓝, 青花菜, 结球甘蓝 & \\\\
+                \\hline
+                根菜类 & 羊角, 胡萝卜, 芜菁 & \\\\
+                \\hline
+                \\end{array}\\]""";
+
+        String out = DocumentParserImpl.stripOcrMarkdown(raw);
+
+        assertFalse(out.contains("\\"), () -> "反斜杠残留: " + out);
+        assertFalse(out.contains("begin{array}") || out.contains("hline") || out.contains("text{"),
+                () -> "LaTeX 脚手架残留: " + out);
+        assertTrue(out.contains("类别 & 品种 & 名称"), () -> "text 包裹应解包: " + out);
+        assertTrue(out.contains("莱菔 莱苔"), () -> "text 包裹应解包: " + out);
+    }
 }
