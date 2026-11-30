@@ -192,6 +192,35 @@ public class DocumentParserImpl implements DocumentParser {
                         // 形态而非纯文本，入口统一归一化（仅 OCR 兜底链路；几何链路文字层无标记零影响）
                         String ocrResult = stripOcrMarkdown(ocrService.recognize(baos.toByteArray(), "png",
                                 options != null ? options.getOcrEngine() : null));
+                        // 版面感知 REQ-LA-04：表格页 filler 可疑时定向重试（300 DPI → 备用引擎各一次，
+                        // 预算 2 次；仍失败保留首次结果并维持低置信标记口径）
+                        if (isSuspiciousTablePage(ocrResult)) {
+                            String first = ocrResult;
+                            String engine0 = options != null ? options.getOcrEngine() : null;
+                            for (int retry = 1; retry <= 2 && isSuspiciousTablePage(ocrResult); retry++) {
+                                byte[] img = retry == 1
+                                        ? toPng(renderer.renderImageWithDPI(pageNum, 300))
+                                        : toPng(renderer.renderImageWithDPI(pageNum, 200));
+                                String altEngine = retry == 2 ? alternateOcrEngine(engine0) : null;
+                                try {
+                                    String retried = stripOcrMarkdown(ocrService.recognize(img, "png",
+                                            altEngine != null ? altEngine : engine0));
+                                    if (retried != null && !retried.isBlank()
+                                            && !isSuspiciousTablePage(retried)) {
+                                        log.info("[LayoutAware] table-page retry {} succeeded for page {}: {} chars",
+                                                retry == 1 ? "300dpi" : "alt-engine", pageNum + 1, retried.length());
+                                        ocrResult = retried;
+                                    }
+                                } catch (Exception e2) {
+                                    log.warn("[LayoutAware] table-page retry {} failed for page {}: {}",
+                                            retry, pageNum + 1, e2.getMessage());
+                                }
+                            }
+                            if (isSuspiciousTablePage(ocrResult)) {
+                                log.warn("[LayoutAware] table-page suspicious after retries, page {} kept with low-confidence marking",
+                                        pageNum + 1);
+                            }
+                        }
                         if (ocrResult != null && !ocrResult.isBlank()) {
                             log.info("OCR fallback for page {}: {} chars", pageNum + 1, ocrResult.length());
                             List<PageLine> o = new ArrayList<>();
@@ -266,6 +295,10 @@ public class DocumentParserImpl implements DocumentParser {
             }
 
             // 第二遍：逐页行 → DocNode 装配（行几何分段）
+            // 版面感知 REQ-LA-01：文字层页装配前做列检测重排（多栏阅读顺序还原；OCR 合成行无真实几何不适用）
+            for (Map.Entry<Integer, List<PageLine>> e : geoRows.entrySet()) {
+                e.setValue(reorderColumns(e.getValue()));
+            }
             List<DocNode> pdfNodes = new ArrayList<>();
             for (int pageNum = 0; pageNum < totalPages; pageNum++) {
                 if (ocrRows.containsKey(pageNum)) {
@@ -306,7 +339,13 @@ public class DocumentParserImpl implements DocumentParser {
      * x/width 为行横向范围（表格行覆盖全部单元格）；text 内 \t 为列分隔。
      * 公开供 rect 装配（AiChunkServiceImpl.fillPdfRects）与解析共用同一行结构。
      */
-    public record PageLine(float y, float height, float x, float width, String text) {}
+    /** 行盒：y/height/x/width 几何 + 文本；font 为该行最大字号（pt，版面感知视觉标题用，REQ-LA-02） */
+    public record PageLine(float y, float height, float x, float width, String text, float font) {
+        /** 兼容构造器：无字号场景（OCR 合成行 / AI分片构造）视为与行高等值的无字号信号（font = height） */
+        public PageLine(float y, float height, float x, float width, String text) {
+            this(y, height, x, width, text, height);
+        }
+    }
 
     /**
      * 逐页提取带坐标的行（静态、无状态，rect 装配与解析共用同一行结构）：
@@ -369,7 +408,7 @@ public class DocumentParserImpl implements DocumentParser {
             // 下坠约半个字号，段落框随之整体下坠数像素（AI分片 结构块"框往下坠几像素"的根因）。
             float top = b[0] - font * 0.8f;
             float bottom = b[1] + font * 0.25f;
-            rows.add(new PageLine(top, bottom - top, b[2], b[3] - b[2], t));
+            rows.add(new PageLine(top, bottom - top, b[2], b[3] - b[2], t, font));  // font=行最大字号（REQ-LA-02 视觉标题证据）
         }
         rows.sort(java.util.Comparator.comparingDouble(PageLine::y));
         return rows;
@@ -468,6 +507,14 @@ public class DocumentParserImpl implements DocumentParser {
         }
         Collections.sort(heights);
         float medianH = heights.isEmpty() ? 0f : heights.get(heights.size() / 2);
+        // 页内行字号中位数（REQ-LA-02 视觉标题证据基线）：仅 geometric 行携带真实字号
+        // （OCR 合成行 font=height 占位，被排除——isOcrTitleRow 路径不受影响）
+        List<Float> fonts = new ArrayList<>();
+        for (PageLine r : sorted) {
+            if (r.font() > 0 && r.font() != r.height()) fonts.add(r.font());
+        }
+        Collections.sort(fonts);
+        float medianFont = fonts.isEmpty() ? 0f : fonts.get(fonts.size() / 2);
 
         List<String> paraLines = new ArrayList<>();
         float prevBottom = -1f;
@@ -485,7 +532,9 @@ public class DocumentParserImpl implements DocumentParser {
             // （完整编号路径 + 行高几何证据）；OCR 链路走 isOcrTitleRow（诊断修复 E2：编号
             // 白名单收窄，硬换行使「短行+编号」证据失效，第X条/单层枚举段首行一律按正文）
             boolean titleLike = !t.contains("\t")
-                    && (geometric ? isPdfTitleRow(row, medianH) : isOcrTitleRow(row, medianH));
+                    && (geometric
+                        ? (isPdfTitleRow(row, medianH) || isVisualTitleRow(row, medianH, row.font(), medianFont))
+                        : isOcrTitleRow(row, medianH));
             boolean mdTable = t.startsWith("|");
             int tabCols = t.contains("\t") ? t.split("\t", -1).length : 0;
             boolean tabRow = tabCols >= 2;
@@ -778,11 +827,155 @@ public class DocumentParserImpl implements DocumentParser {
      * 12% 顶带 / 87% 以下底带。带内剔除判据（design 补充）：页码行（isPageNumberLine 既有匹配器）
      * + 无终结标点结尾且非显式编号标题行（标题保护）；带内有终结符正文行保留。
      */
+    // ==================== 版面感知解析（layout-aware REQ-LA-01/02，2026-11-30 增补） ====================
+
+    /**
+     * 列检测与阅读顺序重排（REQ-LA-01，仅文字层几何行）：行盒 x 区间投影到页宽轴，
+     * 找贯通性空白带（宽度 ≥ 页宽 5% 且被行覆盖的 x 投影占比 ≤40%）判为栏分隔；
+     * 命中且 ≤2 栏时按「栏内 y 序、栏间左→右」重排，单栏页/3 栏以上原序返回（退化无害）。
+     * 页宽取行盒 x 极差（无 cropBox 依赖）；重排仅改行序，行对象不变。
+     */
+    /**
+     * 双栏叙述检测与阅读顺序重排（REQ-LA-01，仅文字层几何行）：提取器对同一视觉行的跨栏文本
+     * 以 	 连接（extractGeometryLines x 间隙规则），双栏叙述页的特征是「多数行恰好含一个 	
+     * 且左段较长」——全部行按 	 拆分后左段集中为左栏、右段集中为右栏，重排为「左栏全部 → 右栏全部」。
+     *
+     * <p>护栏（防误拆真 2 列表格）：≥50% 非空行含恰好一个 	 且 ≥50% 的 	 行左段 >30 字符
+     * 才启用拆分——真 2 列表格（类别|品种）左段通常短，不满足即原样返回（内容守恒）。</p>
+     *
+     * <p>已知简化（登记后续）：跨双栏的整宽标题行（无 	）归入左栏顶部，位于两栏中缝位置的
+     * 页码/页脚行不再单独识别；>2 栏文档不适用。</p>
+     *
+     * @return 重排后的行列表（原行对象复用，仅调序与文本截段）
+     */
+    static List<PageLine> reorderColumns(List<PageLine> rows) {
+        if (rows == null || rows.size() < 4) return rows;
+        List<PageLine> nonEmpty = new ArrayList<>();
+        for (PageLine r : rows) if (r.text() != null && !r.text().isBlank()) nonEmpty.add(r);
+        if (nonEmpty.size() < 4) return rows;
+
+        int tabRows = 0;
+        int longLeft = 0;
+        List<String[]> segments = new ArrayList<>(); // 与 nonEmpty 对齐：[左段, 右段]（无 	 时右段 null）
+        for (PageLine r : nonEmpty) {
+            String[] seg = r.text().split("\t", -1);
+            segments.add(seg);
+            if (seg.length == 2) {
+                tabRows++;
+                if (seg[0].trim().length() > 30) longLeft++;
+            }
+        }
+        // 双栏叙述判定：多数行恰有一个 	（左+右两段）且左段普遍较长（表格行左列短）
+        if (tabRows * 2 < nonEmpty.size() || tabRows == 0 || longLeft * 2 < tabRows) return rows;
+
+        List<PageLine> leftCol = new ArrayList<>();
+        List<PageLine> rightCol = new ArrayList<>();
+        for (int i = 0; i < nonEmpty.size(); i++) {
+            PageLine r = nonEmpty.get(i);
+            String[] seg = segments.get(i);
+            float rightX = r.x() + r.width() * 0.55f; // 右段合成 x（仅占位，下游只按 y 排序）
+            if (seg.length == 1) {
+                leftCol.add(r); // 整宽行（标题等）归左栏
+            } else {
+                leftCol.add(new PageLine(r.y(), r.height(), r.x(), Math.max(1f, r.width() * 0.45f), seg[0], r.font()));
+                rightCol.add(new PageLine(r.y(), r.height(), rightX, Math.max(1f, r.width() * 0.45f),
+                        String.join(" ", java.util.Arrays.copyOfRange(seg, 1, seg.length)), r.font()));
+            }
+        }
+        // 栏界 spacing 断点（REQ-LA-01）：重排后 y 非单调（右栏回到页顶），间距分段规则
+        // （row.y - prevBottom > paraGap）在跨栏边界为负值永不触发——右栏 y 平移到左栏末行
+        // 之下 + 段落间距，既保跨栏分段（paraBreak 触发）又保留栏内段落结构（相对间距不变）
+        float leftBottom = 0f;
+        for (PageLine r : leftCol) leftBottom = Math.max(leftBottom, r.y() + r.height());
+        float rightTop = Float.MAX_VALUE;
+        for (PageLine r : rightCol) rightTop = Math.min(rightTop, r.y());
+        float shift = (leftBottom + 100f) - rightTop; // 100pt 显式段落断点：栏界是横向白隙，间距规则探测不到，必须用大量级 y 跳变显式分段
+        List<PageLine> out = new ArrayList<>(leftCol);
+        if (shift > 0) {
+            for (PageLine r : rightCol) {
+                out.add(new PageLine(r.y() + shift, r.height(), r.x(), r.width(), r.text(), r.font()));
+            }
+        } else {
+            out.addAll(rightCol);
+        }
+        return out;
+    }
+
+    /**
+     * 视觉标题判定（REQ-LA-02，仅文字层几何行的无编号路径）：三重证据缺一不可——
+     * 行字号 ≥ 页内行高中位数 ×1.3（大字）+ 行文本 ≤40 字符（短行）+ 无终结标点；
+     * 字号 ≥ ×1.6 → level 1，否则 level 2。OCR 链路合成行高恒等、几何证据不可用，
+     * 走 isOcrTitleRow 编号白名单（既有口径零变更）。
+     */
+    static boolean isVisualTitleRow(PageLine row, float medianH, float rowFont, float medianFont) {
+        String t = row.text() == null ? "" : row.text().trim();
+        if (!isPdfTitleLikeLine(t)) return false;
+        if (medianFont <= 0 || medianH <= 0) return false;
+        float ratio = rowFont / medianFont;
+        if (ratio < 1.3f) return false;
+        if (t.length() > 40) return false;
+        return true;
+    }
+
+    /** 视觉标题级别：字号 ≥ 中位 ×1.6 → 1（章级）、≥ ×1.3 → 2（节级） */
+    static int visualTitleLevel(float rowFont, float medianFont) {
+        return (medianFont > 0 && rowFont >= medianFont * 1.6f) ? 1 : 2;
+    }
+
+    /** 环境引用（REQ-LA-04 备用引擎探测）：setter 注入避免破坏既有测试构造器 */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSpringEnv(org.springframework.core.env.Environment env) {
+        this.springEnv = env;
+    }
+
+    private transient org.springframework.core.env.Environment springEnv;
+
     /**
      * 表格形态行：markdown 表行（竖线开头）或 tab 列行。页眉脚清理对它豁免——续表的表头与分隔行
      * 每页都在页首区，按频次（多页）或位置带（单页）都会被误判为页眉而剥掉，表头被数据行顶替、
      * 甚至整张表消失（2026-11-29 反馈环实证）。已知代价：本身即 tab 分隔的真页眉不再被剥离，极罕见。
      */
+    /**
+     * 表格页 filler 可疑判定（REQ-LA-04）：markdown 表行 ≥6 行 且 「information|信息」匹配行占比 ≥1/3
+     * ——2026-11-29 鲜活农产品通知页 7 幻觉形态（整页 information 填充行 + 跨语言乱入）。
+     */
+    static boolean isSuspiciousTablePage(String ocrText) {
+        if (ocrText == null || ocrText.isBlank()) return false;
+        int tableRows = 0;
+        int fillerRows = 0;
+        for (String l : ocrText.split("\n")) {
+            String t = l.trim();
+            if (t.startsWith("|")) {
+                tableRows++;
+                if (t.toLowerCase().matches(".*information.*") || (t.contains("信息")
+                        && !t.matches(".*\\w{2,}\\s*(品种|名称|类别).*"))) fillerRows++;
+            }
+        }
+        return tableRows >= 6 && fillerRows >= tableRows / 3;
+    }
+
+    /** 备用 OCR 引擎：主引擎之外的第一个 ai.ocr.engines 配置；无配置返回 null（不重试） */
+    private String alternateOcrEngine(String currentEngine) {
+        try {
+            org.springframework.core.env.Environment env = springEnv;
+            if (env == null) return null;
+            for (String code : List.of("paddle", "tesseract", "rapid")) {
+                if (code.equals(currentEngine)) continue;
+                if (env.containsProperty("ai.ocr.engines." + code + ".url")) return code;
+            }
+            return null;
+        } catch (Exception e) {
+            log.debug("[LayoutAware] resolve alternate engine failed: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static byte[] toPng(java.awt.image.BufferedImage image) throws Exception {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", bos);
+        return bos.toByteArray();
+    }
+
     static boolean isTableRowLine(String t) {
         if (t == null) return false;
         String s = t.trim();

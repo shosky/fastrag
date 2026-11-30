@@ -9,8 +9,8 @@ updated: 2026-11-29
 satisfies: [SPEC-SCAN-CHUNKING]
 decisions: [ADR-0014-PARSE-ARTIFACT-CACHE]
 declares: []  # 无新错误码：缓存/判定故障全部走降级 warn（conventions.md §3），不新增线上码
-hash: "ac50c8497949"
-summaryHash: "ac50c8497949"
+hash: "5fd6940b0534"
+summaryHash: "5fd6940b0534"
 ---
 
 ## 职责 {#responsibility}
@@ -212,6 +212,8 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
 - 页眉脚位置兜底（OCR 页数 <2 时替换频次法 no-op，12%/87% 同源口径）→ REQ-SC-C01
 - 多页扫描件频次法行为保持（兜底不启用）→ REQ-SC-C02
 - 表格行豁免页眉脚清理（chunk-management REQ-CT-06，2026-11-30）：C01 位置兜底与 C02 频次法对表格形态行不再剥离
+- 表格页定向重试（DocumentParserImpl isSuspiciousTablePage/alternateOcrEngine，layout-aware #26）→ file-ingestion REQ-LA-03
+- 双栏列检测重排与视觉标题三重证据（DocumentParserImpl reorderColumns/isVisualTitleRow，layout-aware #26）→ file-ingestion REQ-LA-01、REQ-LA-02
 - 解析产物缓存键构成与内容寻址自然失效 → REQ-SC-D01、REQ-SC-D07
 - 缓存命中旁路与视频切片依赖 → REQ-SC-D02、REQ-SC-D03
 - 缓存 best-effort 写入与写失败降级 → REQ-SC-D04、REQ-SC-D05

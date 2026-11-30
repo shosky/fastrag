@@ -32,7 +32,7 @@ fastrag-backend
 
 ---
 
-# 特性清单（25 项 = 2026-09-16 决议 18 项 + 2026-09-25 新增 #19 new-conversation + 2026-09-26 新增 #20 qa-generation + 2026-10-14 新增 #21 conversation-trace + 2026-10-30 新增 #22 widget + 2026-11-19 新增 #23 source-preview + 2026-11-28 新增 #24 scan-chunking + 2026-11-29 新增 #25 ingest-resilience）
+# 特性清单（26 项 = 2026-09-16 决议 18 项 + 2026-09-25 新增 #19 new-conversation + 2026-09-26 新增 #20 qa-generation + 2026-10-14 新增 #21 conversation-trace + 2026-10-30 新增 #22 widget + 2026-11-19 新增 #23 source-preview + 2026-11-28 新增 #24 scan-chunking + 2026-11-29 新增 #25 ingest-resilience）
 
 ## 1. IAM 认证与账号权限 — iam
 

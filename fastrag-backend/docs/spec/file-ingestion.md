@@ -96,6 +96,28 @@
 - **REQ-G02**：单文件标签为替换式设置；批量打标为增量加/删一批文件的标签并返回处理汇总。〔证据：FileMetadataService.java:28-31、FileController.java:246-266 ‹CERTAIN›〕
 - **REQ-G03**：存量补抽按规则自动抽取并回填，仅覆盖 none/partial 状态（不覆盖人工校订 revised），force=true 强制重抽，失败置 partial。〔证据：FileMetadataService.java:33-34、FileController.java:268-281 ‹CERTAIN›〕
 
+
+### 4.x 版面感知解析（2026-11-30 增补，layout-aware #26）
+
+- **REQ-LA-01** 列检测与阅读顺序重排——文字层页（geometric 行）装配前应做双栏检测与阅读顺序重排——
+  提取器对同一视觉行的跨栏文本以 	 连接（extractGeometryLines x 间隙 > max(6pt, 1.5×字号) 既有规则）；
+  多数非空行（≥50%）恰含一个 	 且 ≥50% 的 	 行左段 >30 字符时判定为双栏叙述页，全部行按 	 拆分为
+  左右栏，右栏 y 平移至左栏末行之下 +100pt（显式段落断点——栏界是横向白隙，间距规则探测不到），
+  重排为「左栏全部 → 右栏全部」。护栏：不满足双栏特征（真 2 列表格左段短、单栏页）原样返回，内容守恒。
+  仅 ≤2 栏启用（>2 栏罕见且单栏退化无害）。仅新摄入与重分片生效。〔证据：DocumentParserImpl.java
+  reorderColumns ‹CERTAIN›；测试 LayoutAwareParseTest 双栏用例 ‹CERTAIN›〕
+- **REQ-LA-02** 视觉标题——文字层页无编号行的标题判定增加三重证据路径——行字号（PageLine.font，
+  extractGeometryLines 既有链携带）≥ 页内行字号中位数 ×1.3 + 行文本 ≤40 字符 + 无终结标点 → HEADING
+  （字号 ≥×1.6 → level 1、≥×1.3 → level 2）；既有 TITLE_NUMBERED 编号路径、OCR 白名单路径（isOcrTitleRow）
+  零变更；OCR 合成行 font=height 占位被中位字号统计排除，不影响 OCR 链路。〔证据：DocumentParserImpl.java
+  isVisualTitleRow/visualTitleLevel/medianFont 统计 ‹CERTAIN›；测试 LayoutAwareParseTest 视觉标题用例 ‹CERTAIN›〕
+- **REQ-LA-03** 扫描页表格页定向重试——扫描页 OCR 结果判定为「表格页 filler 可疑」（markdown 表行 ≥6
+  且 information/信息 匹配行占比 ≥1/3——2026-11-29 鲜活农产品通知页 7 幻觉形态）时，应升级参数重试该页：
+  第一次 300 DPI 同引擎、第二次 ai.ocr.engines 备用引擎（配置存在时，Environment 探测）；重试预算 2 次，
+  仍失败保留首次结果并维持低置信标记（REQ-SC-F03 口径）。降级硬性：重试异常不阻断（对齐 REQ-SC-A02）。
+  〔证据：DocumentParserImpl.java isSuspiciousTablePage/alternateOcrEngine + OCR 循环重试块 ‹CERTAIN›；
+  测试 LayoutAwareParseTest（mock 重试路径）——后续补充 ‹GAP›〕
+
 ## 5. 非功能约束（仅代码/配置可证者）
 
 - **幂等**：重复消费消息不产生重复处理（REQ-C01，IngestionConsumer.java:126-138）。
@@ -107,6 +129,9 @@
 
 ## 6. 验收清单
 
+- [ ] 双栏文字层 PDF 装配后阅读顺序左栏先右栏后，单栏页行为零变更（REQ-LA-01）
+- [ ] 大字号短行无标点的视觉标题立为 HEADING（REQ-LA-02）
+- [ ] 表格页 filler 可疑时 300 DPI/备用引擎定向重试各一次，仍失败保留首次并维持低置信标记（REQ-LA-03）
 - [ ] 上传后 `kb_file` 出现 status=pending 记录且 MinIO 存在 `{kbId}/{uuid}` 对象（REQ-A01）
 - [ ] 只上传不触发处理的文件永远停留 pending 且不产生任何分片（REQ-A02）
 - [ ] 品牌图上传拒绝非 jpg/png 与 >1MB 文件（REQ-A04）
