@@ -9,6 +9,7 @@ import com.fastrag.common.enums.ActionType;
 import com.fastrag.common.enums.LogCategory;
 import com.fastrag.module.knowledge.chunking.ChunkData;
 import com.fastrag.module.knowledge.chunking.ChunkReviewService;
+import com.fastrag.module.knowledge.chunking.SanityReviewService;
 import com.fastrag.module.knowledge.chunking.ChunkingService;
 import com.fastrag.module.knowledge.config.StrategyConfigResolver;
 import com.fastrag.module.knowledge.entity.KbChunk;
@@ -123,6 +124,9 @@ public class IngestionConsumer implements IngestionHandler {
     private final PageAnchorEnricher pageAnchorEnricher;
     /** 解析产物缓存（IF-013，scan-chunking；MinIO 内容寻址旁路，故障降级为无缓存路径） */
     private final ParseArtifactCache parseArtifactCache;
+    /** LLM 合理性审查（llm-review REQ-CR-01~08，3.5 步）：解析产物级 sanity 审查，失败保留原样；null=缺席（部分测试注入） */
+    private final SanityReviewService sanityReviewService;
+
 
     private static final Set<String> AUDIO_EXTENSIONS = Set.of("mp3", "wav", "m4a", "aac", "ogg", "flac", "wma");
     private static final String NL = "\n";
@@ -235,6 +239,13 @@ public class IngestionConsumer implements IngestionHandler {
 
             // 文本切片 — 按解析策略的 advanced.chunk.strategy 分发分片器
             long t2 = System.currentTimeMillis();
+            // 3.5 LLM 合理性审查（llm-review REQ-CR-01~08）：解析产物级 sanity 审查，
+            // 在缓存 store 与切片之前；开关关闭/模型不可用/LLM 失败一律保留原节点（REQ-CR-07）。
+            if (sanityReviewService != null) { // 测试注入 null = 审查缺席；生产必注入
+                parseResult.setNodes(sanityReviewService.reviewNodes(kbId, fileId, parseResult.getNodes()));
+            }
+            // 注：仅改 nodes，不同步 text——hasNodes 时结构分片只消费 nodes（text 为 rule_recursive/
+            // semantic 路径输入，其无节点结构，3.5 步预筛对纯文本同样生效，无一致性风险）
             updateStatus(fileId, "processing", 60, "chunking");
             boolean hasNodes = parseResult.getNodes() != null && !parseResult.getNodes().isEmpty();
             boolean hasSegments = parseResult.getSegments() != null && !parseResult.getSegments().isEmpty();

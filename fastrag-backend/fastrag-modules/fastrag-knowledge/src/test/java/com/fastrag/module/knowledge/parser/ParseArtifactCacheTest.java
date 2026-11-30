@@ -311,6 +311,8 @@ class ParseArtifactCacheTest {
 
         String json = new String(streamCaptor.getValue().readAllBytes(), StandardCharsets.UTF_8);
         assertTrue(json.contains("\"v\":" + ParseArtifactCacheImpl.PAYLOAD_VERSION + ","), "载荷版本=当前版本");
+        assertEquals(4, ParseArtifactCacheImpl.PAYLOAD_VERSION, "v4 = 审查后产物语义（REQ-CR-08）");
+        assertEquals(4, ParseArtifactCacheImpl.PAYLOAD_VERSION, "v4 = 审查后产物语义（REQ-CR-08）");
         assertTrue(json.contains("\"text\""), "pdf 投影含 text");
         assertTrue(json.contains("\"pages\""), "pdf 投影含 pages");
         assertTrue(json.contains("\"pageTitles\""), "pdf 投影含 pageTitles");

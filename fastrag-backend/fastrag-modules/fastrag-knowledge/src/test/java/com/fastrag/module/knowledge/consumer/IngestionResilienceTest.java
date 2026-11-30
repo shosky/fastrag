@@ -147,7 +147,7 @@ class IngestionResilienceTest {
                 qaGenerationService,
                 onlyOfficeProvider,
                 pageAnchorEnricher,
-                parseArtifactCache);
+                parseArtifactCache, null);
     }
 
     private Map<String, Object> ingestionMessage() {

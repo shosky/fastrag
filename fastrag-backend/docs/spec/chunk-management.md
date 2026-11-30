@@ -126,6 +126,38 @@
 - **REQ-CT-06**：页眉/页脚清理应对表格形态行豁免——markdown 表行（竖线开头）与 tab 列行既不计入页眉页脚频次，也不因位于页首/页尾带而被剥离；三条清理路径（几何链路频次法、OCR 多页频次法、OCR 单页位置兜底）一致。理由：续表的表头与分隔行每页都在页首区，按频次或位置会被误判为页眉——表头被数据行顶替甚至整张表消失（增补前反馈环实证：位于页首带的表 0 个 TABLE 节点存活）。已知代价：本身即 tab 分隔的真页眉不再被剥离（极罕见）。〔证据：DocumentParserImpl.java:786 isTableRowLine、410/860/942/958 三路径豁免点；测试 CrossPageTableMergeTest.java:179-200 ‹CERTAIN›〕
 - **REQ-CT-07**：本增补改变 ParseResult 产物，解析产物载荷版本须同步升版至 v3（REQ-SC-D10 首次执行）——旧条目是未合并的逐页表，不升版则同字节文件命中旧产物、合并对其不生效。〔证据：ParseArtifactCacheImpl.java:58 PAYLOAD_VERSION = 3；ParseArtifactCacheTest pageEnd 往返 ‹CERTAIN›〕
 
+### 4.10 LLM 合理性审查（2026-11-30 增补）
+
+> 动因（2026-11-29 两份法规真件 S7 证据）：幻觉表格（information 填充行）、退化重复（菜头×数千次）、
+公章误识别为图片链接（![xx seal](...)）、孤立残段直接入库污染检索；既有 4.1 边界审查（禁删字、输入截断 800 字、
+图片片晚于审查、仅 structure_aware）结构上无法承担产物级合理性判定，独立新增审查面。
+
+- **REQ-CR-01**：摄取管线应在解析（3）完成之后、切片（4）之前执行 LLM 合理性审查步（3.5 步），
+审查单元为 DocNode 节点（含合并后的跨页 TABLE），全格式全节点触发；审查位于解析产物缓存 store 之前——
+缓存语义为「审查后产物」，命中缓存即跳过审查。〔证据：IngestionConsumer.java 3.5 步接线（updateStatus 60 chunking 前）‹CERTAIN›〕
+- **REQ-CR-02**：审查对象四类及识别特征——①幻觉表格与退化重复段（同 token 序列重复 ≥5 次；
+TABLE 行 filler 词占比 ≥1/3 且 ≥3 行）②公章/印章幻觉链接（![...seal/印章...](...) 模式）
+③残余 LaTeX 命令（begin/end{tabular|table|array}/hline/textbf/multirow/cline/underline——E04 兜底）
+④孤立残段（非表格节点内容 ≤2 字符）。规则预筛命中才进 LLM 队列，无命中零 LLM 成本。
+〔证据：SanityReviewServiceImpl.isSuspicious/degenerateRepeatCount ‹CERTAIN›〕
+- **REQ-CR-03**：处置三态 keep/delete/rewrite——删除移除节点、改写替换 content；
+与 4.1 边界审查「守恒禁删字」的根本差异即允许删除与改写。保守原则：判定不了一律 keep。
+〔证据：SanityReviewServiceImpl 处置循环 ‹CERTAIN›〕
+- **REQ-CR-04**：删除与改写必须留痕——DocNode.sanityNote JSON 摘要（动作/理由/模型名），
+零 DDL、序列化忽略；审计可回溯。〔证据：DocNode.java sanityNote 字段 + note() ‹CERTAIN›〕
+- **REQ-CR-05**：节点级按批聚合（≤10 节点/批）、单篇 MAX_CALLS=3 封顶、JSON 不可解析自纠重试一次
+（对齐 4.1 既有模式）。〔证据：SanityReviewServiceImpl BATCH_SIZE/MAX_CALLS/parseDisposition ‹CERTAIN›〕
+- **REQ-CR-06**：双层开关——策略级 advanced chunk.llmReview.sanity.enabled（默认 false）
++ yml 全局 fastrag.chunk.llm-review.sanity-enabled（默认 false，强制）；模型走既有回退链
+（策略 llmModel → kb.llmModel → kb.graphLlmModel，须 online）。〔证据：LlmReview.sanityEnabled +
+SanityReviewServiceImpl 开关判定/resolveModel ‹CERTAIN›〕
+- **REQ-CR-07**：LLM 不可用/超时/JSON 失败一律保留原节点继续分片——硬性降级条款；——不阻断、不置错误终态
+（对齐 REQ-SC-A02/D05 与 conventions §3）。〔证据：SanityReviewServiceImpl 异常分支 +
+SanityReviewServiceImplTest LLM调用异常用例 ‹CERTAIN›〕
+- **REQ-CR-08**：载荷版本随审查步上线升 v4（REQ-SC-D10 第二次执行）——v4 语义 = 审查后产物，
+v3 及更早条目命中按未命中回退。〔证据：ParseArtifactCacheImpl.PAYLOAD_VERSION=4 版本史 +
+ParseArtifactCacheTest v4 断言 ‹CERTAIN›〕
+
 ## 5. 非功能约束（仅代码/配置可证） {#constraints}
 
 - **NFR-1（鉴权门槛）**：分片读操作要求 KB 角色 viewer+，写操作（创建/更新/删除/批量删除）要求 editor+，由 @KbAuth 切面统一判定（判定协议归 iam）。〔证据：ChunkController.java:42,51,57,63,70,77,85 ‹CERTAIN›〕
@@ -175,6 +207,12 @@
 - [ ] 新增分片在文件图谱开关开启时自动触发增量图谱构建补齐（REQ-G04）
 - [ ] 向量化输入固定为 content+headingPath+fileName 拼接，embedding 失败按批重试 3 次后纯文本落库（REQ-G05）
 - [ ] TABLE 原子单元 ≤ tableKeepWholeChars（默认 5000，4999/5000 边界整片保留、5001 行组切）时整片保留不受 chunkLength 约束，超阈值行组切每子片复制表头且数据行全量守恒（REQ-CT-01、REQ-CT-02）
+- [ ] 3.5 步位于切片前且缓存命中跳过审查（审查后产物语义）（REQ-CR-01、REQ-CR-08）
+- [ ] 规则预筛四类各命中且正常节点不误伤（零 LLM 成本）；开关关闭零 LLM 调用（REQ-CR-02、REQ-CR-06）
+- [ ] 处置三态（keep/delete/rewrite）生效且删除/改写留痕 sanityNote（REQ-CR-03、REQ-CR-04）
+- [ ] LLM 失败/超时/JSON 异常保留原样不阻断摄入（REQ-CR-07）
+- [ ] 批量聚合 ≤10 节点/批、MAX_CALLS 封顶、JSON 自纠一次（REQ-CR-05）
+- [ ] v3 及更早载荷命中按未命中回退（审查后产物语义），缓存往返 pageEnd 不丢（REQ-CR-08）
 - [ ] excel_row 策略切片不被整片阈值路径触达（豁免维持），parent_child 策略整表子片自动达成 ≤ 阈值（REQ-CT-03）
 - [ ] 未配置 tableKeepWholeChars 回退默认 5000（零 DDL，advanced JSON 承载），阈值误设超大值时 20000 护栏强制行组切，CODE/公式分支行为不变（REQ-CT-01、REQ-CT-04）
 - [ ] 五页同表头续表合并为一张表（行数守恒、重复表头不重复、pageRange 覆盖全跨页范围），表头不一致/同页相邻/中间隔正文的表不误并，合并表超阈值时行组切且每片带表头（REQ-CT-05）

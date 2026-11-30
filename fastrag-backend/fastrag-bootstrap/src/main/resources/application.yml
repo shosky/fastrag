@@ -226,4 +226,7 @@ agent:
 fastrag:
   chunk:
     llm-review:
+      sanity-enabled: false
+      # ^ 解析产物级 LLM 合理性审查（REQ-CR-06，默认关闭）：幻觉表格/退化重复/页眉脚残留/
+      #   公章幻觉链接/孤立残段的删除与改写；策略级 chunk.llmReview.sanity.enabled 可按 KB 覆盖
       enabled: true

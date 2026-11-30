@@ -90,6 +90,12 @@ public class ParseStrategyConfig {
     public static class LlmReview {
         /** 是否启用（默认关闭：涉及 LLM 调用成本与额外时延，按知识库自行开启） */
         private boolean enabled = false;
+        /**
+         * 合理性审查（sanity）开关（REQ-CR-06，2026-11-30 增补，默认关闭）：
+         * 解析(3)→切片(4) 之间的 3.5 步——解析产物级 LLM 审查（幻觉表格/退化重复/页眉脚残留/
+         * 公章幻觉链接/孤立残段的删除与改写，留痕 sanityNote）。与边界审查 enabled 相互独立。
+         */
+        private boolean sanityEnabled = false;
     }
 
     /**

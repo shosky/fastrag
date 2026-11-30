@@ -9,8 +9,8 @@ updated: 2026-11-17
 satisfies: [REQ-A01, REQ-A02, REQ-A03, REQ-A04, REQ-A05, REQ-B01, REQ-B02, REQ-B03, REQ-B04, REQ-B05, REQ-B06, REQ-C01, REQ-C02, REQ-C03, REQ-C04, REQ-D01, REQ-D02, REQ-D03, REQ-D04, REQ-D05, REQ-D06, REQ-D07, REQ-D08, REQ-D09, REQ-D10, REQ-E01, REQ-E02, REQ-E03, REQ-E04, REQ-E05, REQ-F01, REQ-F02, REQ-F03, REQ-F04, REQ-F05, REQ-F06, REQ-G01, REQ-G02, REQ-G03, REQ-G04, REQ-G05]  # 世代 spec 未受管，REQ id 由 spec 层声明；逐条映射见追溯节
 decisions: []  # 核心裁决 ADR-0001（绑定-重切一致）与图谱存储唯一实现的原重构版 adr 文件缺失（design 文档 §6 载要点）；重建 adr 后回填
 declares: []  # ChunkController 7 端点等 HTTP 形态归 docs/interfaces.md；本模块暂无新增外部错误码（contract 阶段补充）
-hash: "c8f419a9545c"
-summaryHash: "c8f419a9545c"
+hash: "9128a40d7917"
+summaryHash: "9128a40d7917"
 ---
 
 # 分片管理（chunk-management）— 模块设计
@@ -303,6 +303,7 @@ batchDelete: 跨库/不存在 id 静默过滤；父级联；不做索引重排�
   滑窗向量按窗口位置对齐、计数失配回退规则分片、MIN_CHUNK_SIZE=150 碎片合并。旧玩具句子 mock（3 向量对 19 单元）触发计数失配回退得 1 片。
   已按新契约重写：窗口位置对齐的向量列表（19/12 个、主题边界对齐断点），并加长句至 ≥150 字符防碎片合并折回单片。
   另修复 IngestionQaHookTest 预存编译破损：IngestionConsumer 增 MarkdownService 依赖后构造调用未跟上，补第 15 位 null。
+- **LLM 合理性审查（2026-11-30 REQ-CR-01~08，用户「继续都做」授权实施）**：3.5 步落位 IngestionConsumer（updateStatus 60 chunking 前、缓存 store 前）——缓存语义改为「审查后产物」，载荷按 REQ-SC-D10 升 v4。两层结构：规则预筛（四类识别特征，无命中零 LLM 成本）+ LLM 批审（≤10 节点/批、MAX_CALLS=3、JSON 自纠一次，输出 keep/delete/rewrite）。设计自裁点（可推翻）：①审查改 nodes 不同步 text——hasNodes 时结构分片只消费 nodes，纯文本路径的预筛同样生效，无一致性风险；②sanityNote 挂 DocNode 新字段而非 extractionResult（审查对象是节点不是分片，MarkdownSerializer 按类型投影天然忽略，零侵入）；③消费端字段允许 null（部分测试注入 null=审查缺席，生产必注入）；④预筛阈值（退化重复 ≥5 次、filler 行 ≥max(3, 1/3)、残段 ≤2 字符）为初始值，按线上误杀率调优。SanityReviewServiceImplTest 9 例（预筛四类/处置三态/开关双层/失败 keep/批量封顶/零误伤）全绿；全量 374/374 零回归。
 - **跨页续表合并（2026-11-30 REQ-CT-05~07，用户「继续都做」授权实施，设计自裁可推翻）**：动因是鲜活农产品通知附件对照表跨 3~4 页被切成多片。落位取**解析期**（parsePdf 装配后、序列化前）而非分片期——合并后的表是一个语义单元，应在 DocNode 层就是一张表，parsed.md 与分片同源；放分片期会让通用分片器背上版面语义。判定在业界三要素之上**加严为「表头一致」**（Reducto 警告「列数相同 ≠ 同一张表」），代价是续页无表头的表 v1 不并（登记后续）；AI 分片工作流自有的 tryMergeTable 仍是「同列数即并」，其输入现已是合并后的单表，该风险路径不再触发。页码溯源：DocNode 新增可空 pageEnd，ChunkBuilder 记末页、pageRange 输出首页-末页（原逻辑记「首页-当前页」，页码单调时等价）；行组子分片继承整表范围不细化。**前置缺陷顺手修**：三条页眉脚清理路径会把页首带的表格行当页眉剥掉，反馈环实证位于页首的表整张消失（生产那份通知的表头只是差一页没到 30% 阈值才幸存）——表格行改为豁免。按 REQ-SC-D10 升载荷 v3。测试 CrossPageTableMergeTest 7 例 RED 6→GREEN 7，chunking/parser 相关全量 348/348 零回归；几何链路续表由同一合并函数覆盖，未单独建真 PDF 文字层用例。
 - **表格整片阈值增补（2026-11-29 REQ-CT，grill 批次 1）**：advanced 增 `chunk.tableKeepWholeChars`
   （Integer，初始化默认 5000 对齐既有 advanced 字段惯例，StrategyConfigResolver setIfPresent 映射，零 DDL）；
@@ -357,6 +358,12 @@ SyncStep 收敛 try-warn 样板。
 - ChunkingService（五族算法与分发）→ REQ-D01~REQ-D10
 - ChunkingServiceImpl（表格整片阈值：min(阈值,护栏) 整片判定 + 行组守恒，2026-11-29 增补）→ REQ-CT-01~REQ-CT-04
 - 跨页续表合并（DocumentParserImpl.mergeCrossPageTables，解析期装配后序列化前，2026-11-30 增补）→ REQ-CT-05
+- LLM 合理性审查 3.5 步定位（SanityReviewService.reviewNodes，解析后缓存 store 前，2026-11-30 增补）→ REQ-CR-01
+- 审查对象四类与规则预筛（批量聚合/MAX_CALLS/自纠）→ REQ-CR-02、REQ-CR-05
+- 处置三态（keep/delete/rewrite）与留痕 sanityNote → REQ-CR-03、REQ-CR-04
+- 失败保留原样硬性降级（对齐 conventions §3）→ REQ-CR-07
+- 双层开关与模型回退链（LlmReview.sanityEnabled + resolveModel）→ REQ-CR-06
+- 载荷升 v4（审查后产物语义，REQ-SC-D10 第二次执行）→ REQ-CR-08
 - 表格行豁免页眉脚清理（DocumentParserImpl 三路径，宿主增量指针）→ REQ-CT-06
 - 载荷升 v3（ParseArtifactCacheImpl.PAYLOAD_VERSION，pageEnd 投影）→ REQ-CT-07
 - StorageService（落库/向量化）与缝 3（embedding 模型路由）→ REQ-G01、REQ-G05
