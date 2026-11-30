@@ -95,7 +95,7 @@ class ParseArtifactCacheTest {
               "nodes":[
                 {"type":"HEADING","level":1,"title":"标题","content":null,"headers":null,"rows":null,"imageKey":null,"pageNumber":1},
                 {"type":"PARAGRAPH","level":null,"title":null,"content":"缓存正文内容。","headers":null,"rows":null,"imageKey":null,"pageNumber":1},
-                {"type":"TABLE","level":null,"title":null,"content":null,"headers":["名称","数量"],"rows":[["苹果","3"]],"imageKey":null,"pageNumber":2}
+                {"type":"TABLE","level":null,"title":null,"content":null,"headers":["名称","数量"],"rows":[["苹果","3"]],"imageKey":null,"pageNumber":2,"pageEnd":5}
               ],
               "segments":null
             }}""");
@@ -145,6 +145,7 @@ class ParseArtifactCacheTest {
         DocNode table = r.getNodes().get(2);
         assertEquals(List.of("名称", "数量"), table.getHeaders());
         assertEquals(List.of(List.of("苹果", "3")), table.getRows());
+        assertEquals(5, table.getPageEnd(), "跨页续表末页往返（REQ-CT-05）");
     }
 
     // ========== [缓存查询] 视频载荷时 [时间戳分段无损往返]（REQ-SC-D02/D03 数据前提） ==========

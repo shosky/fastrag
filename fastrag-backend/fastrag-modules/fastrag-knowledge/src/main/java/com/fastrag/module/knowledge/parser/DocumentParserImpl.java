@@ -276,6 +276,11 @@ public class DocumentParserImpl implements DocumentParser {
             }
 
             // Markdown 序列化 + 可选 LLM 增强（与 docx/pptx/xlsx 对齐，见 docs/design/parsed-markdown.md ADR-2）
+            // 跨页续表合并（chunk-management REQ-CT-05）：逐页装配出的续表在序列化前拼回一张
+            int mergedTables = mergeCrossPageTables(pdfNodes);
+            if (mergedTables > 0) {
+                log.info("[CrossPageTable] merged {} continuation part(s)", mergedTables);
+            }
             String markdown = markdownSerializer.serialize(pdfNodes);
             if (strategy != null && strategy.getLlmModel() != null) {
                 LlmConfig llmCfg = resolveLlmConfig(strategy);
@@ -385,6 +390,8 @@ public class DocumentParserImpl implements DocumentParser {
                 if (!inRowEdgeZone(rows, i, pageH)) continue;
                 String t = rows.get(i).text().trim();
                 if (t.isEmpty()) continue;
+                // 表格行豁免（REQ-CT-05）：续表的表头行每页都在页首区，按频次会被误判为页眉
+                if (isTableRowLine(t)) continue;
                 String key = t.replaceAll("\\d+", "#").replaceAll("\\s+", "");
                 headFreq.merge(key, 1, Integer::sum);
                 footFreq.merge(key, 1, Integer::sum);
@@ -400,6 +407,10 @@ public class DocumentParserImpl implements DocumentParser {
                 if (t.isEmpty()) continue;
                 boolean headZone = i < 2 || (pageH > 0 && (r.y() + r.height()) <= pageH * 0.12f);
                 boolean footZone = i >= rows.size() - 2 || (pageH > 0 && r.y() >= pageH * 0.87f);
+                if (isTableRowLine(t)) {
+                    kept.add(r);
+                    continue;
+                }
                 String key = t.replaceAll("\\d+", "#").replaceAll("\\s+", "");
                 if (headZone && headFreq.getOrDefault(key, 0) >= threshold) continue;
                 if (footZone && footFreq.getOrDefault(key, 0) >= threshold) continue;
@@ -767,6 +778,73 @@ public class DocumentParserImpl implements DocumentParser {
      * 12% 顶带 / 87% 以下底带。带内剔除判据（design 补充）：页码行（isPageNumberLine 既有匹配器）
      * + 无终结标点结尾且非显式编号标题行（标题保护）；带内有终结符正文行保留。
      */
+    /**
+     * 表格形态行：markdown 表行（竖线开头）或 tab 列行。页眉脚清理对它豁免——续表的表头与分隔行
+     * 每页都在页首区，按频次（多页）或位置带（单页）都会被误判为页眉而剥掉，表头被数据行顶替、
+     * 甚至整张表消失（2026-11-29 反馈环实证）。已知代价：本身即 tab 分隔的真页眉不再被剥离，极罕见。
+     */
+    static boolean isTableRowLine(String t) {
+        if (t == null) return false;
+        String s = t.trim();
+        return s.startsWith("|") || (s.indexOf('\t') >= 0 && s.split("\t", -1).length >= 2);
+    }
+
+    /**
+     * 跨页续表合并（chunk-management REQ-CT-05）：标准摄入管线的续表判定——业界三要素
+     * （页相邻 + 两表之间仅隔页眉/页脚 + 列数一致）+ 表头一致强信号：
+     * 节点序列相邻（页眉/页脚/页码在装配前已剥离，相邻即两表之间无正文）、续表页码大于前表末页、
+     * 列数一致且表头归一化后一致（扫描件 OCR 的续页通常重复表头）。
+     * 命中则续表行并入前表（丢弃重复表头），前表 pageEnd 记续页；链式可并多页。
+     * 保守不并：表头不一致（列数相同不等于同一张表，同列数的两张不同表不得误并）；
+     * 续页无表头的表 v1 不并（登记后续）。
+     *
+     * @return 被并入的续表个数
+     */
+    static int mergeCrossPageTables(List<DocNode> nodes) {
+        int merged = 0;
+        for (int i = 1; i < nodes.size(); ) {
+            DocNode prev = nodes.get(i - 1);
+            DocNode cur = nodes.get(i);
+            if (isContinuationTable(prev, cur)) {
+                List<List<String>> rows = new ArrayList<>();
+                if (prev.getRows() != null) rows.addAll(prev.getRows());
+                if (cur.getRows() != null) rows.addAll(cur.getRows());
+                prev.setRows(rows);
+                prev.setPageEnd(lastPageOf(cur));
+                nodes.remove(i);
+                merged++;
+            } else {
+                i++;
+            }
+        }
+        return merged;
+    }
+
+    private static boolean isContinuationTable(DocNode prev, DocNode cur) {
+        if (prev.getType() != DocNode.NodeType.TABLE || cur.getType() != DocNode.NodeType.TABLE) return false;
+        if (prev.getHeaders() == null || cur.getHeaders() == null) return false;
+        if (prev.getHeaders().size() != cur.getHeaders().size()) return false;
+        Integer prevEnd = lastPageOf(prev);
+        Integer curStart = cur.getPageNumber();
+        if (prevEnd == null || curStart == null || curStart <= prevEnd) return false;
+        return normalizeHeader(prev.getHeaders()).equals(normalizeHeader(cur.getHeaders()));
+    }
+
+    private static Integer lastPageOf(DocNode node) {
+        return node.getPageEnd() != null ? node.getPageEnd() : node.getPageNumber();
+    }
+
+    /** 表头归一化比较：去空白（含全角/不换行空格）、全角冒号归一、统一大小写——OCR 表头常带多余空格 */
+    private static List<String> normalizeHeader(List<String> headers) {
+        List<String> out = new ArrayList<>();
+        for (String h : headers) {
+            String s = h == null ? "" : h;
+            s = s.replace((char) 0x3000, ' ').replace((char) 0xA0, ' ');
+            out.add(s.replaceAll("\\s+", "").replace('：', ':').toLowerCase(java.util.Locale.ROOT));
+        }
+        return out;
+    }
+
     static List<PageLine> stripOcrHeadersFootersFallback(List<PageLine> rows) {
         List<PageLine> kept = new ArrayList<>();
         if (rows == null || rows.isEmpty()) return kept;
@@ -776,6 +854,10 @@ public class DocumentParserImpl implements DocumentParser {
             String t = r.text() == null ? "" : r.text().trim();
             if (t.isEmpty()) continue;
             if (!inOcrEdgeZone(i, n)) {
+                kept.add(r);
+                continue;
+            }
+            if (isTableRowLine(t)) {
                 kept.add(r);
                 continue;
             }
@@ -856,8 +938,12 @@ public class DocumentParserImpl implements DocumentParser {
             }
             pageLines.add(lines);
             for (int i = 0; i < Math.min(2, lines.size()); i++) {
+                // 表格行豁免（REQ-CT-05）：续表的表头/分隔行不计入页眉页脚频次
+                if (isTableRowLine(lines.get(i))) continue;
                 headFreq.merge(normLineFreq(lines.get(i)), 1, Integer::sum);
-                footFreq.merge(normLineFreq(lines.get(lines.size() - 1 - i)), 1, Integer::sum);
+                String foot = lines.get(lines.size() - 1 - i);
+                if (isTableRowLine(foot)) continue;
+                footFreq.merge(normLineFreq(foot), 1, Integer::sum);
             }
         }
         int threshold = Math.max(2, (int) Math.ceil(n * 0.3));
@@ -869,6 +955,10 @@ public class DocumentParserImpl implements DocumentParser {
             List<String> kept = new ArrayList<>();
             for (int i = 0; i < lines.size(); i++) {
                 String t = lines.get(i);
+                if (isTableRowLine(t)) {
+                    kept.add(t);
+                    continue;
+                }
                 String norm = normLineFreq(t);
                 boolean inHeadZone = i < 2;
                 boolean inFootZone = i >= lines.size() - 2;

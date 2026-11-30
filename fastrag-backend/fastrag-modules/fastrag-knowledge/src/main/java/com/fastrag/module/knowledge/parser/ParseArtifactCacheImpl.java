@@ -53,9 +53,9 @@ public class ParseArtifactCacheImpl implements ParseArtifactCache {
      * </ol>
      * 版本史：v1 初版；<b>v2</b>（2026-11-29）——E04 array 归一化 / B05 选择性跨页合并 /
      * E02·E03 标题判定上线后未升版，修复前构建写入的 v1 条目仍被判有效，生产实证
-     * （鲜活农产品通知 chunk_11 的 array 残渣与旧构建产物逐字相同），诊断后升 v2 使其失效。
+     * （鲜活农产品通知 chunk_11 的 array 残渣与旧构建产物逐字相同），诊断后升 v2 使其失效；v3——跨页续表合并（REQ-CT-05）与表格行豁免页眉脚清理上线，节点新增 pageEnd，旧条目是未合并的逐页表。
      */
-    static final int PAYLOAD_VERSION = 2;
+    static final int PAYLOAD_VERSION = 3;
     /** 缓存对象命名空间（内容寻址，独立于 {kbId}/{fileId}/ 业务前缀，REQ-SC-D07/D08） */
     static final String CACHE_NAMESPACE = "parse-cache";
 
@@ -275,6 +275,7 @@ public class ParseArtifactCacheImpl implements ParseArtifactCache {
                 m.put("rows", n.getRows());
                 m.put("imageKey", n.getImageKey());
                 m.put("pageNumber", n.getPageNumber());
+                m.put("pageEnd", n.getPageEnd());   // 跨页续表末页（REQ-CT-05）；单页节点为 null
                 nodes.add(m);
             }
             pr.put("nodes", nodes);
@@ -344,6 +345,7 @@ public class ParseArtifactCacheImpl implements ParseArtifactCache {
                 }
                 if (n.hasNonNull("imageKey")) nb.imageKey(n.get("imageKey").asText());
                 if (n.hasNonNull("pageNumber")) nb.pageNumber(n.get("pageNumber").asInt());
+                if (n.hasNonNull("pageEnd")) nb.pageEnd(n.get("pageEnd").asInt());
                 list.add(nb.build());
             }
             builder.nodes(list);

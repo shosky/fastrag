@@ -1194,7 +1194,7 @@ public class ChunkingServiceImpl implements ChunkingService {
                 if (current.hasBodyContent() && (excelRowMode || current.length() + plainLen > chunkLength)) {
                     result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
                 }
-                current.append(serialized, node.getPageNumber(), node);
+                current.append(serialized, node.getPageNumber(), node.getPageEnd(), node);
             } else {
                 // 可切分单元 — 文本段落：按句切句后累积进当前 chunk，接近 chunkLength 再落盘
                 String text = node.getContent();
@@ -1206,7 +1206,7 @@ public class ChunkingServiceImpl implements ChunkingService {
                     if (current.hasBodyContent() && current.length() + sentence.length() > chunkLength) {
                         result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
                     }
-                    current.appendInline(sentence, node.getPageNumber());
+                    current.appendInline(sentence, node.getPageNumber(), node.getPageEnd());
                 }
             }
         }
@@ -1652,6 +1652,8 @@ public class ChunkingServiceImpl implements ChunkingService {
     private static class ChunkBuilder {
         private final StringBuilder content = new StringBuilder();
         private Integer pageNumber = null;
+        /** 当前分片覆盖的末页（跨页节点 pageEnd 或后续节点页码的最大值）；null = 尚无页码 */
+        private Integer pageEnd = null;
         private String pageRange = null;
         private final List<String> imageKeys = new ArrayList<>();
         private String typeHint = "text";
@@ -1667,11 +1669,16 @@ public class ChunkingServiceImpl implements ChunkingService {
 
         /** 追加块级内容（标题/原子单元），以空行分隔 */
         public void append(String text, Integer nodePage) {
+            append(text, nodePage, nodePage);
+        }
+
+        /** 追加块级内容，节点跨页时携带末页（合并后的跨页续表，REQ-CT-05） */
+        public void append(String text, Integer nodePage, Integer nodePageEnd) {
             if (content.length() > 0) {
                 content.append("\n\n");
             }
             content.append(text);
-            updatePage(nodePage);
+            updatePage(nodePage, nodePageEnd);
             hasBodyContent = true;
         }
 
@@ -1681,7 +1688,7 @@ public class ChunkingServiceImpl implements ChunkingService {
                 content.append("\n\n");
             }
             content.append(text);
-            updatePage(nodePage);
+            updatePage(nodePage, nodePage);
         }
 
         /** 是否已包含正文内容 */
@@ -1689,9 +1696,9 @@ public class ChunkingServiceImpl implements ChunkingService {
             return hasBodyContent;
         }
 
-        /** 追加原子单元（携带类型与图片 key） */
-        public void append(String serialized, Integer nodePage, DocNode node) {
-            append(serialized, nodePage);
+        /** 追加原子单元（携带类型与图片 key；跨页节点带末页） */
+        public void append(String serialized, Integer nodePage, Integer nodePageEnd, DocNode node) {
+            append(serialized, nodePage, nodePageEnd);
             switch (node.getType()) {
                 case TABLE -> typeHint = "table";
                 case CODE_BLOCK -> typeHint = "code";
@@ -1707,11 +1714,15 @@ public class ChunkingServiceImpl implements ChunkingService {
 
         /** 追加行内内容（句子），以单个换行连接，保持句间连续 */
         public void appendInline(String text, Integer nodePage) {
+            appendInline(text, nodePage, nodePage);
+        }
+
+        public void appendInline(String text, Integer nodePage, Integer nodePageEnd) {
             if (content.length() > 0) {
                 content.append("\n");
             }
             content.append(text);
-            updatePage(nodePage);
+            updatePage(nodePage, nodePageEnd);
             // 行内插图之后的正文让分片回到 text 类型：imageKeys 已留档插图引用，
             // 粘滞 image 会让评审的类型保护规则错杀正文拆分（table/code 保持粘滞，代表主导内容类型）
             if ("image".equals(typeHint)) {
@@ -1725,6 +1736,7 @@ public class ChunkingServiceImpl implements ChunkingService {
             content.setLength(0);
             content.append(tail);
             pageNumber = null;
+            pageEnd = null;
             pageRange = null;
             imageKeys.clear();
             typeHint = "text";
@@ -1761,15 +1773,17 @@ public class ChunkingServiceImpl implements ChunkingService {
             return builder.build();
         }
 
-        private void updatePage(Integer nodePage) {
-            if (nodePage != null) {
-                if (pageNumber == null) {
-                    pageNumber = nodePage;
-                    pageRange = String.valueOf(nodePage);
-                } else if (!nodePage.equals(pageNumber)) {
-                    pageRange = pageNumber + "-" + nodePage;
-                }
+        private void updatePage(Integer nodePageStart, Integer nodePageEnd) {
+            if (nodePageStart == null) return;
+            // 节点页范围：跨页节点（合并后的续表）pageEnd > pageNumber；普通节点两者相等
+            int end = nodePageEnd != null && nodePageEnd > nodePageStart ? nodePageEnd : nodePageStart;
+            if (pageNumber == null) {
+                pageNumber = nodePageStart;
+                pageEnd = end;
+            } else if (end > pageEnd) {
+                pageEnd = end;
             }
+            pageRange = pageEnd > pageNumber ? pageNumber + "-" + pageEnd : String.valueOf(pageNumber);
         }
 
         /**

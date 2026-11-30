@@ -25,6 +25,7 @@ public class DocNode {
     private String codeLanguage;        // 代码语言（仅 CODE_BLOCK）
     private String latex;               // LaTeX 公式（仅 DISPLAY_MATH / INLINE_MATH）
     private Integer pageNumber;         // 所在页码
+    private Integer pageEnd;            // 跨页节点的末页码（合并后的跨页续表，REQ-CT-05）；null = 单页
 
     public enum NodeType {
         HEADING, PARAGRAPH, TABLE, IMAGE,
