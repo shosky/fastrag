@@ -113,16 +113,10 @@ public class OcrService {
                         7. 若图片为文档/扫描件，请尽力辨认并逐字输出全部可见文字（印刷体、印章字、轻微模糊的字都要输出）——
                         仅当整张图片确实不含任何文字时才允许输出空。""";
 
-        Map<String, Object> body = Map.of(
-                "model", model,
-                "messages", List.of(
-                        Map.of("role", "user", "content", List.of(
-                                Map.of("type", "image_url", "image_url", Map.of("url", dataUrl)),
-                                Map.of("type", "text", "text", ocrPrompt)
-                        ))
-                ),
-                "max_tokens", 4096
-        );
+        // 采样确定性（scan-chunking REQ-SC-H01，2026-12-02 增补）：固定 temperature=0——
+        // 同字节文件跨次运行的输出形态漂移（markdown 表/代码围栏/LaTeX+HTML 三种形态）源自
+        // 默认采样随机性；模型不支持该参数时由服务端忽略，无害。
+        Map<String, Object> body = buildRequestBody(model, ocrPrompt, dataUrl);
 
         try {
             String jsonBody = objectMapper.writeValueAsString(body);
@@ -157,6 +151,24 @@ public class OcrService {
             log.error("OCR recognition failed", e);
             throw new RuntimeException("图片识别失败: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * 构建多模态消息请求体（scan-chunking REQ-SC-H01）：固定 temperature=0（采样确定性，
+     * 模型不支持时服务端忽略无害）；包级可见供请求体断言测试直调。
+     */
+    static Map<String, Object> buildRequestBody(String model, String prompt, String dataUrl) {
+        return Map.of(
+                "model", model,
+                "messages", List.of(
+                        Map.of("role", "user", "content", List.of(
+                                Map.of("type", "image_url", "image_url", Map.of("url", dataUrl)),
+                                Map.of("type", "text", "text", prompt)
+                        ))
+                ),
+                "max_tokens", 4096,
+                "temperature", 0.0
+        );
     }
 
     /**

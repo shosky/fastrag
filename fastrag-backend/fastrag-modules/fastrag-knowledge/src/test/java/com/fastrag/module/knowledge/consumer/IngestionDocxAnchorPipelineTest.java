@@ -193,7 +193,7 @@ class IngestionDocxAnchorPipelineTest {
                 mock(QaGenerationService.class),
                 onlyOfficeServiceProvider,
                 realEnricher,
-                mock(com.fastrag.module.knowledge.parser.ParseArtifactCache.class), null);
+                mock(com.fastrag.module.knowledge.parser.ParseArtifactCache.class), null, null);
     }
 
     @AfterEach

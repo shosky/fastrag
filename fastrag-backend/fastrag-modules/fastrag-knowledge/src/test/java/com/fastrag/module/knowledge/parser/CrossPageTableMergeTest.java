@@ -199,4 +199,55 @@ class CrossPageTableMergeTest {
         assertEquals(List.of("类别", "品种名称", "别名"), nodes.get(0).getHeaders());
         assertEquals(2, nodes.get(0).getRows().size(), "位于末两行带内的表格数据行是数据不是页脚");
     }
+
+    // ========== 合并容噪（2026-12-01 诊断增量，鲜活农产品通知重摄真件实证） ==========
+
+    @Test
+    void 续表间页码残迹节点_容噪合并并清除残迹() throws Exception {
+        // 真件形态：附件2 TABLE(9-10) + PARAGRAPH("_10") + TABLE(11-12)，残迹打断合并链
+        ParseResult r = parse(
+                page(HEADER, SEP, row("白菜类", "大白菜", "黄芽菜"), row("甘蓝类", "菜花", "花菜")),
+                page(HEADER, SEP, row("根菜类", "萝卜", "菜头"), row("绿叶菜类", "芹菜", "药芹"), "_10"),
+                page(HEADER, SEP, row("葱蒜类", "大蒜", "蒜头"), row("茄果类", "茄子", "落苏")));
+
+        List<DocNode> nodes = r.getNodes();
+        assertEquals(1, tableCount(nodes), "页码残迹不应打断合并链，实际 " + tableCount(nodes));
+        DocNode table = nodes.stream().filter(n -> n.getType() == NodeType.TABLE).findFirst().orElseThrow();
+        assertEquals(6, table.getRows().size(), "两段行全量并入（残迹不占行）");
+        assertEquals(3, table.getPageEnd(), "合并表末页越过残迹延续");
+        assertTrue(nodes.stream().noneMatch(n -> "_10".equals(n.getContent() == null ? null : n.getContent().trim())),
+                "合并成功后残迹节点应删除");
+    }
+
+    @Test
+    void 续表间页脚共N页残迹_容噪合并() throws Exception {
+        ParseResult r = parse(
+                page(HEADER, SEP, row("白菜类", "大白菜", "黄芽菜")),
+                page(HEADER, SEP, row("根菜类", "萝卜", "菜头"), "共16页"),
+                page(HEADER, SEP, row("葱蒜类", "大蒜", "蒜头")));
+
+        assertEquals(1, tableCount(r.getNodes()), "共N页页脚残迹不应打断合并链");
+        assertTrue(r.getNodes().stream().noneMatch(n -> n.getContent() != null && n.getContent().contains("共16页")),
+                "残迹节点应删除");
+    }
+
+    @Test
+    void 表间中文小节标签_非残迹_保守不并() throws Exception {
+        ParseResult r = parse(
+                page(HEADER, SEP, row("白菜类", "大白菜", "黄芽菜")),
+                page("新鲜蔬菜", HEADER, SEP, row("根菜类", "萝卜", "菜头")));
+
+        assertEquals(2, tableCount(r.getNodes()), "CJK 小节标签是真实文本，保守不并");
+        assertTrue(r.getNodes().stream().anyMatch(n -> "新鲜蔬菜".equals(n.getContent())), "标签节点保留");
+    }
+
+    @Test
+    void 残迹超过两个_保守不合并() throws Exception {
+        ParseResult r = parse(
+                page(HEADER, SEP, row("白菜类", "大白菜", "黄芽菜")),
+                page(HEADER, SEP, row("根菜类", "萝卜", "菜头"), "_10", "9 \\quad —"),
+                page("_7", HEADER, SEP, row("葱蒜类", "大蒜", "蒜头")));
+
+        assertEquals(2, tableCount(r.getNodes()), "残迹超过容噪上限保守不并（防误吞正文）");
+    }
 }

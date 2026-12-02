@@ -9,8 +9,8 @@ updated: 2026-11-29
 satisfies: [SPEC-SCAN-CHUNKING]
 decisions: [ADR-0014-PARSE-ARTIFACT-CACHE]
 declares: []  # 无新错误码：缓存/判定故障全部走降级 warn（conventions.md §3），不新增线上码
-hash: "5fd6940b0534"
-summaryHash: "5fd6940b0534"
+hash: "3cc2e295ed91"
+summaryHash: "3cc2e295ed91"
 ---
 
 ## 职责 {#responsibility}
@@ -193,6 +193,16 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
   - **F03 OCR 表格低置信标记**：ParseResult.ocrPageNumbers（内存承载，parsePdf 填充 1-based 扫描页集合，缓存载荷随行投影——增量字段不升 v，旧载荷缺项 → 标记跳过优雅降级）；IngestionConsumer 4.2（reviewAndAdjust 之后，审查调整后的最终分片才携带准确页码/类型）对 chunkType=table × 页码命中写 `{"ocrTableLowConfidence":true}` → ChunkData.extractionResult（内存新增承载字段）→ StorageServiceImpl 透传 kb_chunk.extraction_result 既有列，零 DDL。已知共存边界：该列同时是图谱提取结果缓存（GraphBuildConsumer markChunkGraphState）——图谱构建写入真实抽取 JSON 会覆盖标记（标记为治理元数据，接受覆盖语义，登记后续如需合并承载再演进）。
 - **键派生不含原始 strategyId（内容寻址细化）**：键构成 = 字节 SHA256 + 八字段规范化 + llmModel + 有效解析方法（契约「同策略侧参数」）——原始 strategyId 不入键，不同策略 id 在同 llmModel/同解析方法下共享条目；parseMethod="default" 按扩展名派发归一（与 DocumentParserImpl.parse 同规则），故 "default" 策略与显式同方法策略为等价键（ParseArtifactCacheTest 键矩阵 12 变体钉住构成项各自失效）。
 - **2026-11-29 诊断增量（/idd-diagnose，三联缺陷修复 → REQ-SC-E01~E03）**：S7 真实扫描件 HITL（20 页部令）实证 DeepSeek-OCR 输出为 Markdown/LaTeX 形态，解析器纯文本假设三处失配——①伪影穿透：# 标记破坏编号锚定（真标题「## 第一章」「# 第四章」漏判）、\text{—— 11 ——}/\(4.2\)/\[ - 2 - \] 入文；②OCR 硬换行段首行（第X条…）命中 isPdfTitleRow 无条件编号路径误判 HEADING，且续行合并的结构行豁免引用同一判定 → 「豁免出合并→坐实标题」正反馈（5 假标题进 headingPath）；③中文章节无 level 映射 + 无 level-1 锚 → updateHeadingPathByText（ChunkingServiceImpl.java:1007-1011，size>=level 弹栈）把第三章/第五章嵌套为第二章之子（headingPath 世系塌陷）。修复三件：stripOcrMarkdown 入口归一化（E01）/ isOcrTitleRow 编号白名单收窄（E02，主循环与合并豁免两处同断；条级排除属 domain 裁决，可按文档域推翻）/ titleLevel 中文映射 章→1、节→2（E03）。反馈环 OcrMarkdownArtifactTest（生产同款 OCR 文本 + 空文字层真 PDF 全管线，RED 3/3 → GREEN 3/3，7s 确定性）；knowledge 全量 306/306 零回归（几何链路/ai-chunking isPdfTitleLikeLine 零影响实证）。遗留观察：跨页断句不合并（快照 #5 页内设计边界）在法规连续文体上代价显性化——选择性跨页合并登记后续复盘。
+- **灰区续表裁决与采样确定性（2026-12-02 增补，REQ-SC-G01~G04/H01~H02，用户「idd完整走完」链授权）**：
+  严格续表判定失败但弱信号成立（页相邻+仅残迹+表头列数差 ≤1+边界行格数一致）时经 BoundaryMergeJudge
+  （构造注入 LlmService，模型回退链 REQ-CR-06 同构）裁决边界行续接（temperature=0、JSON 校验自纠一次、
+  20s 超时、单文件上限 4 次，REQ-SC-G02/G03）；advisor 经 ParseOptions 瞬时织入（IngestionConsumer 按
+  双层开关接线，canonicalOptions 显式八字段不含 advisor，null 与空对象同键）。「规则补齐只认 LLM 原始
+  标记」纪律：合并判定只采 LLM 裁决，规则不得放大规则生成的结论（MinerU llm_cell_merge 蓝图）。
+  H01 采样确定性——OcrService 请求体固定 temperature=0（两 prompt 路径），真件两次重摄形态漂移
+  （markdown 表/围栏/LaTeX+HTML）源自默认采样随机性；H02 排查结论——OcrService 参数面仅 engine 槽位
+  （DS-OCR 任务式不接受定制 prompt，HF #89 源码注释实证），强化重试=配置层挂高质量引擎变体（LA-03
+  语义不变），采样/DPI 类调优登记引擎侧债务。载荷 v7（REQ-SC-D10 第五次执行）。
 - **REQ-SC-D10 首次执行（2026-11-30）**：跨页续表合并与表格行豁免页眉脚清理上线，解析产物随之改变，载荷版本按纪律升至 v3（PAYLOAD_VERSION 版本史第三条）。页眉脚清理三路径的表格行豁免是对 C01/C02 的行为收紧——原实现把页首带的表格行当页眉剥掉（表头被数据行顶替、表整张消失），需求与证据见 chunk-management spec §4.9 REQ-CT-06。
 - **2026-11-29 诊断（载荷版本未随解析行为升版 → REQ-SC-D10）**：批次 5 增量改了解析行为（E04 array 归一化 / B05 跨页合并）但 PAYLOAD_VERSION 仍为 1——原注释只把升版绑定「schema 变更」，漏了「schema 不变但产物变了」。修复前构建写入的 v1 条目因此仍被判有效：鲜活农产品通知同字节重传后，array 残渣与旧构建产物逐字相同（含相同 OCR 错字），E04 修复对其不生效。反馈环：E04 探针（生产页 7 真实 OCR 文本直探 stripOcrMarkdown，零残留 → 代码有效）+ v1 脏载荷回归（RED：命中并原样返回残渣 → 升 v2 后 GREEN）。修法：PAYLOAD_VERSION 1→2，历史 v1 条目一次性失效；既有测试载荷改经 atCurrentVersion 对齐当前版本。「同版本缺 ocrPageNumbers 仍命中」用例语义随之更新（只测重建容错）。**纪律**：今后任何改变 ParseResult 产物的解析器变更，PR 必须同时升 PAYLOAD_VERSION。
 
@@ -212,6 +222,12 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
 - 页眉脚位置兜底（OCR 页数 <2 时替换频次法 no-op，12%/87% 同源口径）→ REQ-SC-C01
 - 多页扫描件频次法行为保持（兜底不启用）→ REQ-SC-C02
 - 表格行豁免页眉脚清理（chunk-management REQ-CT-06，2026-11-30）：C01 位置兜底与 C02 频次法对表格形态行不再剥离
+- 灰区续表对探测（isGrayZonePair 弱信号）→ REQ-SC-G01
+- LLM 边界裁决（BoundaryMergeJudge，temperature=0/自纠/超时）→ REQ-SC-G02
+- 裁决合并与降级（上限 4 次/保守不并）→ REQ-SC-G03
+- 双层开关与载荷 v7（wire 织入/advanced parse.llmMergeBoundary）→ REQ-SC-G04
+- 采样确定性（OcrService temperature=0）与强化引擎槽位排查结论 → REQ-SC-H01、REQ-SC-H02
+- 载荷升 v5/v6/v7（E04 反斜杠残缺/合并容噪/灰区裁决+残渣重构，REQ-SC-D10 第三~五次执行）→ REQ-SC-D10
 - 表格页定向重试（DocumentParserImpl isSuspiciousTablePage/alternateOcrEngine，layout-aware #26）→ file-ingestion REQ-LA-03
 - 双栏列检测重排与视觉标题三重证据（DocumentParserImpl reorderColumns/isVisualTitleRow，layout-aware #26）→ file-ingestion REQ-LA-01、REQ-LA-02
 - 解析产物缓存键构成与内容寻址自然失效 → REQ-SC-D01、REQ-SC-D07
@@ -257,6 +273,14 @@ stripOcrMarkdown（REQ-SC-E04 批次 5 增量增补）:
   description: S6 管线装配——缓存命中 OCR 计数为零/未命中解析并写缓存/读写故障旁路 completed/双重入库端到端消失/真实内容图 4.6 共存/重分片命中免重跑/音频切片按时间戳从原文件切割（真解析×真分片×真 MediaExtractor）
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/ScanChunkingZeroSurfaceGuardTest.java
   description: S6 零面结构守护——双处 DDL 零变更/控制器零新端点/ParseArtifactCache+isScanBaseImage+joinOcr 触达面仅 parser 包与两宿主且无 @Scheduled（仅新摄入与重分片，存量不回填）
+- path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/parser/BoundaryMergeJudge.java
+  description: 灰区续表 LLM 边界裁决实现——双层开关/模型回退链/保守 prompt/temperature=0/JSON 校验自纠/20s 超时/null 降级（REQ-SC-G01~G04）
+- path: fastrag-modules/fastrag-knowledge/src/main/java/com/fastrag/module/knowledge/parser/BoundaryAdvisor.java
+  description: 裁决器函数式接口——ParseOptions 瞬时织入（非缓存键成分），null=失败降级保守不并
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/parser/GrayZoneBoundaryMergeTest.java
+  description: 灰区裁决测试（8 例，REQ-SC-G01~G04）——真件表头漂移三态（true 合并/false 不并/null 降级）/弱信号零调用/单文件上限 4 次/开关关闭/残迹越过/入参契约/预算直驱
+- path: fastrag-ai/src/test/java/com/fastrag/ai/ocr/OcrServiceBodyTest.java
+  description: OCR 请求体采样确定性测试（2 例，REQ-SC-H01）——两 prompt 路径 temperature=0
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/parser/OcrMarkdownArtifactTest.java
   description: OCR 形态类缺陷标准反馈环（生产同款 OCR 文本 + 空文字层真 PDF 全管线）——E1 伪影剥离/E2 假标题与合并豁免/E3 章级层级 + E04 多行 LaTeX array 脚手架剥离与 B05 跨页断句拼回（批次 5 增量回归面）
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/service/impl/FileServicePreviewCacheTest.java

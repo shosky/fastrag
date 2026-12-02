@@ -23,6 +23,7 @@ import com.fastrag.module.knowledge.model.FileProcessRequest;
 import com.fastrag.module.knowledge.model.ParseStrategyConfig;
 import com.fastrag.module.knowledge.model.QaGenerationConfig;
 import com.fastrag.module.knowledge.service.QaGenerationService;
+import com.fastrag.module.knowledge.parser.BoundaryMergeJudge;
 import com.fastrag.module.knowledge.parser.DocNode;
 import com.fastrag.module.knowledge.parser.DocumentParser;
 import com.fastrag.module.knowledge.parser.ImageFilter;
@@ -126,6 +127,8 @@ public class IngestionConsumer implements IngestionHandler {
     private final ParseArtifactCache parseArtifactCache;
     /** LLM 合理性审查（llm-review REQ-CR-01~08，3.5 步）：解析产物级 sanity 审查，失败保留原样；null=缺席（部分测试注入） */
     private final SanityReviewService sanityReviewService;
+    /** 灰区续表 LLM 边界裁决（scan-chunking REQ-SC-G04，2026-12-02 增补；按双层开关织入 ParseOptions） */
+    private final BoundaryMergeJudge boundaryMergeJudge;
 
 
     private static final Set<String> AUDIO_EXTENSIONS = Set.of("mp3", "wav", "m4a", "aac", "ogg", "flac", "wma");
@@ -168,7 +171,14 @@ public class IngestionConsumer implements IngestionHandler {
         }
 
         // 解析上传向导的处理配置（引擎/语言/编码/视频策略/时间裁剪）与失败重试次数
-        ParseOptions options = buildParseOptions(message, existingFile != null ? existingFile.getName() : null);
+        ParseOptions unwiredOptions = buildParseOptions(message, existingFile != null ? existingFile.getName() : null);
+        // 灰区续表 LLM 边界裁决接线（scan-chunking REQ-SC-G04）：双层开关开启时织入 advisor；
+        // buildParseOptions 返回 null 时以空 options 承载（canonicalOptions 显式八字段，与 null 同键，
+        // ParseArtifactCacheTest 键矩阵钉住）。judge 自身消解模型回退链，LLM 失败解析器侧保守不并。
+        // boundaryMergeJudge == null：测试注入 null = 裁决缺席（同 sanityReviewService 惯例）；生产必注入。
+        final ParseOptions options = boundaryMergeJudge == null
+                ? unwiredOptions
+                : boundaryMergeJudge.wire(unwiredOptions, strategyId, kbId);
         int retryCount = parseRetryCount(message);
         if (retryCount > 0) {
             log.info("File {} will be retried up to {} times on failure", fileId, retryCount);

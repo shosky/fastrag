@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -73,6 +74,7 @@ class SanityReviewServiceImplTest {
         rec.setCode("test-llm");
         rec.setStatus("online");
         rec.setApiUrl("http://llm.test");
+        rec.setApiKeyRef("test-key");
         when(modelRecordMapper.selectOne(any())).thenReturn(rec);
         // 模型回退链：strategyId=null → kb.llmModel 命中（未 mock 的用例单独覆盖回退全空分支）
         com.fastrag.module.knowledge.entity.KnowledgeBase kb = new com.fastrag.module.knowledge.entity.KnowledgeBase();
@@ -237,5 +239,82 @@ class SanityReviewServiceImplTest {
         assertEquals(2, out.size());
         assertNull(out.get(0).getSanityNote(), "未审查节点无留痕");
         verify(llmService, never()).chatWithTimeout(anyString(), anyString(), any(), any(), any(), anyInt());
+    }
+
+    // ========== 残渣表格重构（REQ-CR-09~12，2026-12-02 增补） ==========
+
+    @Test
+    void 预筛第五类_HTML_LaTeX残迹_围栏表样命中_正常段落不误伤() {
+        assertTrue(SanityReviewServiceImpl.isResidueTableCandidate(para(
+                "<table><tr><td>类别</td><td>品种</td></tr><tr><td>柑橘类</td><td>砂糖橘</td></tr></table>")));
+        assertTrue(SanityReviewServiceImpl.isResidueTableCandidate(para(
+                "l|c|c|}类别 & 品种名称 & 别名 \\hline 苹果 & 红富士")));
+        assertTrue(SanityReviewServiceImpl.isResidueTableCandidate(para(
+                "```类别 品种名称\n白菜类 大白菜\n甘蓝类 菜花\n根菜类 萝卜```")));
+        assertFalse(SanityReviewServiceImpl.isResidueTableCandidate(para("这是一段正常的正文段落，没有表格残渣。")));
+        assertFalse(SanityReviewServiceImpl.isResidueTableCandidate(table(3, "品种")), "TABLE 节点不判残渣候选");
+    }
+
+    @Test
+    void 残渣重构_成功替换并留痕() {
+        // 双开关：sanity + tableRecover
+        ParseStrategyConfig cfg = new ParseStrategyConfig();
+        cfg.getChunk().getLlmReview().setSanityEnabled(true);
+        cfg.getChunk().getLlmReview().setTableRecoverEnabled(true);
+        when(configResolver.resolve(org.mockito.ArgumentMatchers.<String>any())).thenReturn(cfg);
+        DocNode n = para("<table><tr><td>类别</td><td>品种</td></tr><tr><td>柑橘类</td><td>砂糖橘</td></tr>"
+                + "<tr><td>仁果类</td><td>苹果</td></tr></table>");
+        // 第一次调用 = 批审处置（keep）；第二次 = 专项重构（合法 markdown 表）
+        when(llmService.chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt()))
+                .thenReturn("[{\"index\":0,\"action\":\"keep\",\"reason\":\"候选\"}]")
+                .thenReturn("| 类别 | 品种 |\n| --- | --- |\n| 柑橘类 | 砂糖橘 |\n| 仁果类 | 苹果 |");
+        List<DocNode> out = service.reviewNodes("kb1", null, new ArrayList<>(List.of(n)));
+        assertEquals(1, out.size());
+        assertEquals("| 类别 | 品种 |\n| --- | --- |\n| 柑橘类 | 砂糖橘 |\n| 仁果类 | 苹果 |", out.get(0).getContent());
+        assertNotNull(out.get(0).getSanityNote());
+        assertTrue(out.get(0).getSanityNote().contains("table-recovered"), "重构留痕: " + out.get(0).getSanityNote());
+        verify(llmService, times(2)).chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt());
+    }
+
+    @Test
+    void 残渣重构失败_退化特征命中_降级delete() {
+        ParseStrategyConfig cfg = new ParseStrategyConfig();
+        cfg.getChunk().getLlmReview().setSanityEnabled(true);
+        cfg.getChunk().getLlmReview().setTableRecoverEnabled(true);
+        when(configResolver.resolve(org.mockito.ArgumentMatchers.<String>any())).thenReturn(cfg);
+        String residue = "<table><tr><td>x</td></tr></table>" + "莲蓬".repeat(30);
+        DocNode n = para(residue);
+        when(llmService.chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt()))
+                .thenReturn("[{\"index\":0,\"action\":\"keep\",\"reason\":\"候选\"}]")
+                .thenReturn("无法恢复为表格");
+        List<DocNode> out = service.reviewNodes("kb1", null, new ArrayList<>(List.of(n)));
+        assertTrue(out.isEmpty(), "重构失败且退化特征命中 → REQ-CR-11 降级 delete");
+    }
+
+    @Test
+    void 残渣重构失败_无退化特征_保持keep() {
+        ParseStrategyConfig cfg = new ParseStrategyConfig();
+        cfg.getChunk().getLlmReview().setSanityEnabled(true);
+        cfg.getChunk().getLlmReview().setTableRecoverEnabled(true);
+        when(configResolver.resolve(org.mockito.ArgumentMatchers.<String>any())).thenReturn(cfg);
+        DocNode n = para("<table><tr><td>柑橘类</td><td>砂糖橘</td></tr></table>");
+        when(llmService.chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt()))
+                .thenReturn("[{\"index\":0,\"action\":\"keep\",\"reason\":\"候选\"}]")
+                .thenReturn("抱歉，这段内容无法识别为表格");
+        List<DocNode> out = service.reviewNodes("kb1", null, new ArrayList<>(List.of(n)));
+        assertEquals(1, out.size(), "重构失败无退化特征 → keep 原样");
+        assertTrue(out.get(0).getContent().contains("<table>"), "内容未被错误替换");
+        verify(llmService, times(2)).chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt());
+    }
+
+    @Test
+    void 残渣重构开关关闭_零重构调用() {
+        // setUp 默认 sanity=true、tableRecover=false
+        DocNode n = para("<table><tr><td>类别</td><td>品种</td></tr><tr><td>柑橘类</td><td>砂糖橘</td></tr></table>");
+        when(llmService.chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt()))
+                .thenReturn("[{\"index\":0,\"action\":\"keep\",\"reason\":\"候选\"}]");
+        List<DocNode> out = service.reviewNodes("kb1", null, new ArrayList<>(List.of(n)));
+        assertEquals(1, out.size());
+        verify(llmService, times(1)).chatWithTimeout(anyString(), anyString(), anyString(), anyString(), any(), anyInt());
     }
 }

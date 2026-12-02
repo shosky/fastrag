@@ -119,11 +119,12 @@ class ScanChunkingZeroSurfaceGuardTest {
         assertEquals(Set.of(
                         "com/fastrag/module/knowledge/parser/ParseArtifactCache.java",
                         "com/fastrag/module/knowledge/parser/ParseArtifactCacheImpl.java",
+                        "com/fastrag/module/knowledge/parser/ParseOptions.java",
                         "com/fastrag/module/knowledge/parser/MediaExtractor.java",
                         "com/fastrag/module/knowledge/parser/DocumentParserImpl.java",
                         "com/fastrag/module/knowledge/consumer/IngestionConsumer.java",
                         "com/fastrag/module/knowledge/service/impl/FileServiceImpl.java"),
                 callers,
-                "触达面集合 = parser 包定义与实现 + IngestionConsumer + FileServiceImpl（purge 前置接入），无批量端点共存（REQ-SC-A04/D08）");
+                "触达面集合 = parser 包定义与实现（含 ParseOptions/灰区裁决器，REQ-SC-G 接线）+ IngestionConsumer + FileServiceImpl（purge 前置接入），无批量端点共存（REQ-SC-A04/D08）");
     }
 }

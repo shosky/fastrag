@@ -3,7 +3,7 @@ name: spec group index
 summary: 待写：<本目录的入口说明>
 type: index
 status: active
-updated: 2026-11-30
+updated: 2026-12-01
 ---
 # spec — group index
 
@@ -29,10 +29,11 @@ updated: 2026-11-30
 - Path: `spec/benchmark-evaluation.md`
 - Summary: —
 
-### spec/chunk-management.md
+### Chunk Management
 
 - Path: `spec/chunk-management.md`
-- Summary: —
+- Summary: 分片管理——五族分片算法、父子装配、分片 CRUD 与三库同步、表格整片阈值、跨页续表合并与容噪、LLM 合理性审查与残渣表格重构。
+- Status: draft
 
 ### spec/conversation-trace.md
 

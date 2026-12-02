@@ -472,7 +472,14 @@
     "fastrag-infra/src/**/rabbitmq/MessagePublisherResilienceTest.java",
     "fastrag-modules/fastrag-knowledge/src/**/consumer/IngestionResilienceTest.java",
     "fastrag-modules/fastrag-knowledge/src/**/IngestionResilienceZeroSurfaceGuardTest.java",
-    "fastrag-modules/fastrag-knowledge/src/**/chunking/TableKeepWholeTest.java"
+    "fastrag-modules/fastrag-knowledge/src/**/chunking/TableKeepWholeTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/BoundaryMergeJudge.java",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/BoundaryAdvisor.java",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/GrayZoneBoundaryMergeTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/parser/CrossPageTableMergeTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/chunking/TableOverlapExemptionTest.java",
+    "fastrag-modules/fastrag-knowledge/src/**/chunking/SanityReviewServiceImplTest.java",
+    "fastrag-ai/src/**/ocr/OcrServiceBodyTest.java"
   ],
   "codeIgnoreDirs": [
     "node_modules",

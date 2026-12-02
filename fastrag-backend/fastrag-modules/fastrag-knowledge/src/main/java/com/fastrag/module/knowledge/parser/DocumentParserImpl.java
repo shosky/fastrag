@@ -309,8 +309,10 @@ public class DocumentParserImpl implements DocumentParser {
             }
 
             // Markdown 序列化 + 可选 LLM 增强（与 docx/pptx/xlsx 对齐，见 docs/design/parsed-markdown.md ADR-2）
-            // 跨页续表合并（chunk-management REQ-CT-05）：逐页装配出的续表在序列化前拼回一张
-            int mergedTables = mergeCrossPageTables(pdfNodes);
+            // 跨页续表合并（chunk-management REQ-CT-05）：逐页装配出的续表在序列化前拼回一张；
+            // 灰区 LLM 边界裁决（scan-chunking REQ-SC-G01~G03）经 options 瞬时织入（REQ-SC-G04 双层开关）
+            int mergedTables = mergeCrossPageTables(pdfNodes,
+                    options == null ? null : options.getBoundaryAdvisor());
             if (mergedTables > 0) {
                 log.info("[CrossPageTable] merged {} continuation part(s)", mergedTables);
             }
@@ -988,29 +990,184 @@ public class DocumentParserImpl implements DocumentParser {
      * 节点序列相邻（页眉/页脚/页码在装配前已剥离，相邻即两表之间无正文）、续表页码大于前表末页、
      * 列数一致且表头归一化后一致（扫描件 OCR 的续页通常重复表头）。
      * 命中则续表行并入前表（丢弃重复表头），前表 pageEnd 记续页；链式可并多页。
-     * 保守不并：表头不一致（列数相同不等于同一张表，同列数的两张不同表不得误并）；
-     * 续页无表头的表 v1 不并（登记后续）。
+     * 容噪（2026-12-01 诊断增量）：两表之间夹页码残迹节点（_10 / 9 \quad — / 共16页 等页眉脚
+     * 清理未接住的页码形态）不再打断合并链——越过残迹判定续表，命中则删除残迹并合并（上限 2 个）。
+     * 灰区裁决（scan-chunking REQ-SC-G01~G03，2026-12-02 增补）：严格判定失败但弱信号成立
+     * （页相邻 + 表头列数差 ≤1 + 边界行格数一致）时经 advisor 交 LLM 判定续接，true 才合并；
+     * 单文件上限 {@link #MAX_GRAY_ZONE_CALLS} 次，失败/超限保守不并。
+     * 保守不并：表头不一致且弱信号不成立（列数相同不等于同一张表，同列数的两张不同表不得误并）；
+     * 续页无表头的表 v1 不并（登记后续）；含 CJK 的正文间隔文本不视为残迹。
      *
+     * @param advisor 灰区 LLM 边界裁决器（REQ-SC-G04 双层开关接线；null=关闭，零 LLM 调用）
      * @return 被并入的续表个数
      */
-    static int mergeCrossPageTables(List<DocNode> nodes) {
+    static int mergeCrossPageTables(List<DocNode> nodes, BoundaryAdvisor advisor) {
         int merged = 0;
+        int[] grayBudget = {0};   // 已耗灰区裁决次数（单文件上限 MAX_GRAY_ZONE_CALLS）
         for (int i = 1; i < nodes.size(); ) {
             DocNode prev = nodes.get(i - 1);
-            DocNode cur = nodes.get(i);
-            if (isContinuationTable(prev, cur)) {
-                List<List<String>> rows = new ArrayList<>();
-                if (prev.getRows() != null) rows.addAll(prev.getRows());
-                if (cur.getRows() != null) rows.addAll(cur.getRows());
-                prev.setRows(rows);
-                prev.setPageEnd(lastPageOf(cur));
-                nodes.remove(i);
-                merged++;
-            } else {
+            if (prev.getType() != DocNode.NodeType.TABLE) {
                 i++;
+                continue;
             }
+            DocNode cur = nodes.get(i);
+            if (cur.getType() == DocNode.NodeType.TABLE) {
+                if (isContinuationTable(prev, cur)) {
+                    mergeInto(prev, cur);
+                    nodes.remove(i);
+                    merged++;
+                    continue;   // prev 已并入续表，原地继续尝试链式合并
+                }
+                // 灰区裁决（scan-chunking REQ-SC-G01~G03）：严格判定失败但弱信号成立时交 LLM 判定
+                if (tryGrayZoneMerge(nodes, prev, i, cur, advisor, grayBudget)) {
+                    merged++;
+                    continue;
+                }
+                i++;
+                continue;
+            }
+            // 容噪探测（2026-12-01 诊断增量，鲜活农产品通知重摄真件实证）：两表之间夹着页码残迹
+            // 节点（OCR 把页脚「—10—」读成 _10、跨页标记读成 9 \quad —、页脚读成 共16页 等）时，
+            // 越过残迹寻找续表候选——残迹打断邻接判定会切碎真续表（真件附件2 断为 9-10 / 11-12
+            // 两段，残迹自身还产出 3 字符垃圾分片）。保守边界：残迹最多连续 2 个，且必须命中续表
+            // 判定（表头一致 + 页码连续）才删除残迹并合并；含 CJK 的真实文本（如「新鲜蔬菜」小节
+            // 标签）不是残迹，维持既有保守不并。
+            if (isPageResidueNode(cur)) {
+                int j = i + 1;
+                int skipped = 1;
+                while (j < nodes.size() && skipped < 2
+                        && nodes.get(j).getType() != DocNode.NodeType.TABLE
+                        && isPageResidueNode(nodes.get(j))) {
+                    j++;
+                    skipped++;
+                }
+                if (j < nodes.size() && nodes.get(j).getType() == DocNode.NodeType.TABLE) {
+                    DocNode candidate = nodes.get(j);
+                    if (isContinuationTable(prev, candidate)) {
+                        mergeInto(prev, candidate);
+                        nodes.remove(j);
+                        for (int k = i; k < j; k++) {
+                            nodes.remove(i);   // 合并成功才删除中间残迹
+                        }
+                        merged++;
+                        continue;
+                    }
+                    // 灰区裁决（容噪路径）：残迹后的候选严格判定失败但弱信号成立时交 LLM
+                    if (tryGrayZoneMerge(nodes, prev, j, candidate, advisor, grayBudget)) {
+                        merged++;
+                        for (int k = i; k < j; k++) {
+                            nodes.remove(i);   // 裁决合并成功，删除中间残迹
+                        }
+                        continue;
+                    }
+                }
+            }
+            i++;
         }
         return merged;
+    }
+
+    /**
+     * 单文件灰区裁决上限（REQ-SC-G03）：超过后灰区对直接保守不并，防 LLM 成本失控。
+     * 经 1 元素数组在循环内传递可变余额（避免把 mergeCrossPageTables 拆成多方法状态机）。
+     */
+    private static final int MAX_GRAY_ZONE_CALLS = 4;
+
+    /**
+     * 灰区裁决尝试（REQ-SC-G01~G03）：弱信号成立（页相邻 + 表头列数差 ≤1 + 边界数据行格数一致）
+     * 且预算未耗尽时调用 advisor；裁决 true 才合并。advisor null / 弱信号不满足 / 裁决非 true
+     * 均返回 false（保守不并），弱信号不满足不消耗预算、不计调用。
+     *
+     * @param budgetRef 1 元素数组承载剩余预算（调用后由本方法递减）
+     * @return true=已裁决合并（调用方继续链式合并）
+     */
+    private static boolean tryGrayZoneMerge(List<DocNode> nodes, DocNode prev, int candidateIdx,
+                                            DocNode candidate, BoundaryAdvisor advisor, int[] budgetRef) {
+        if (advisor == null || budgetRef[0] >= MAX_GRAY_ZONE_CALLS) return false;
+        if (!isGrayZonePair(prev, candidate)) return false;
+        budgetRef[0]++;
+        Boolean verdict;
+        try {
+            verdict = advisor.adjudicate(headerSummary(prev), rowSummary(lastDataRow(prev)),
+                    headerSummary(candidate), rowSummary(firstDataRow(candidate)));
+        } catch (Exception e) {
+            log.info("[CrossPageTable] gray-zone adjudication failed ({}), degrade to no-merge", e.getMessage());
+            return false;
+        }
+        if (Boolean.TRUE.equals(verdict)) {
+            log.info("[CrossPageTable] gray-zone adjudication: merge (page {} -> {})",
+                    candidate.getPageNumber(), lastPageOf(prev));
+            mergeInto(prev, candidate);
+            nodes.remove(candidateIdx);
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 灰区弱信号（REQ-SC-G01）：页相邻（续表起始页 = 前表末页 + 1）、表头列数差 ≤1、
+     * 前表末数据行与续表首数据行格数一致且 ≥2。页不相邻立即 false（不消耗裁决预算）。
+     */
+    private static boolean isGrayZonePair(DocNode prev, DocNode cur) {
+        if (prev.getType() != DocNode.NodeType.TABLE || cur.getType() != DocNode.NodeType.TABLE) return false;
+        if (prev.getHeaders() == null || cur.getHeaders() == null) return false;
+        if (Math.abs(prev.getHeaders().size() - cur.getHeaders().size()) > 1) return false;
+        Integer prevEnd = lastPageOf(prev);
+        Integer curStart = cur.getPageNumber();
+        if (prevEnd == null || curStart == null || curStart != prevEnd + 1) return false;
+        List<String> prevLast = lastDataRow(prev);
+        List<String> curFirst = firstDataRow(cur);
+        return prevLast != null && curFirst != null
+                && prevLast.size() >= 2 && prevLast.size() == curFirst.size();
+    }
+
+    /** 末数据行（最后一个非空单元格行）；无行返回 null */
+    private static List<String> lastDataRow(DocNode table) {
+        if (table.getRows() == null) return null;
+        for (int r = table.getRows().size() - 1; r >= 0; r--) {
+            List<String> row = table.getRows().get(r);
+            if (row != null && !row.isEmpty()) return row;
+        }
+        return null;
+    }
+
+    /** 首数据行（第一个非空单元格行）；无行返回 null */
+    private static List<String> firstDataRow(DocNode table) {
+        if (table.getRows() == null) return null;
+        for (List<String> row : table.getRows()) {
+            if (row != null && !row.isEmpty()) return row;
+        }
+        return null;
+    }
+
+    private static String headerSummary(DocNode table) {
+        return table.getHeaders() == null ? "" : String.join(" | ", table.getHeaders());
+    }
+
+    private static String rowSummary(List<String> cells) {
+        return cells == null ? "" : String.join(" | ", cells);
+    }
+
+    /** 续表并入：行全量接续（重复表头由调用方按行丢弃）、末页延续（跨页溯源） */
+    private static void mergeInto(DocNode prev, DocNode next) {
+        List<List<String>> rows = new ArrayList<>();
+        if (prev.getRows() != null) rows.addAll(prev.getRows());
+        if (next.getRows() != null) rows.addAll(next.getRows());
+        prev.setRows(rows);
+        prev.setPageEnd(lastPageOf(next));
+    }
+
+    /**
+     * 页码残迹节点判定（mergeCrossPageTables 容噪用）：页眉脚清理未接住的页码形态——
+     * 无 CJK 的短残迹（_10、9 \quad —、--12--）或纯页脚计数形态（共16页 / 第3页）。
+     * 含 CJK 的真实文本（小节标签、短句）不属于残迹。
+     */
+    static boolean isPageResidueNode(DocNode node) {
+        if (node == null || node.getType() != DocNode.NodeType.PARAGRAPH) return false;
+        String t = node.getContent() == null ? "" : node.getContent().trim();
+        if (t.isEmpty() || t.length() > 12) return false;
+        if (t.matches("共\\s*\\d+\\s*页|第\\s*\\d+\\s*页")) return true;
+        return t.chars().noneMatch(c -> c >= 0x4E00 && c <= 0x9FFF);
     }
 
     private static boolean isContinuationTable(DocNode prev, DocNode cur) {
@@ -1263,11 +1420,17 @@ public class DocumentParserImpl implements DocumentParser {
         s = s.replaceAll("\\\\\\((.+?)\\\\\\)", "$1");
         s = s.replaceAll("\\\\\\[(.+?)\\\\\\]", "$1");
         // REQ-SC-E04（批次 5 增量）：多行 LaTeX 数组形态——保守门（\begin{array} 出现或行首 \[）
+        // 2026-12-01 诊断增量：门与门内剥离均放宽为反斜杠可选——鲜活农产品通知页 12 真件实证，
+        // OCR 二次发射同一张表时部分反斜杠丢失（裸 begin{array}/hline/text{...} 与 \quad、\hline 混杂），
+        // 原门不触发致脚手架全量穿透成 PARAGRAPH（真件 chunk_12/13 垃圾片根因）。
+        // 裸 hline 带词边界（\bhline\b）防 headline 类英文词误伤；裸 text{...} 解包仅在门内启用，
+        // 门外的全局 \text{...} 剥离口径不变。
         if (OCR_ARRAY_BLOCK_GATE.matcher(s).find()) {
             s = s.replaceAll("(?s)\\\\\\[(.+?)\\\\\\]", "$1");              // 跨行 \[...\] 解包（DOTALL）
-            s = s.replaceAll("\\\\begin\\{array\\}\\{[^}]*\\}", "");        // \begin{array}{列spec}（列spec 含 | 与嵌套无碍，[^}] 贪到首个 }）
-            s = s.replace("\\end{array}", "");
-            s = s.replace("\\hline", "");
+            s = s.replaceAll("(?:\\\\)?begin\\{array\\}\\{[^}]*\\}", "");   // begin{array}{列spec}（反斜杠可选；列spec 含 | 与嵌套无碍，[^}] 贪到首个 }）
+            s = s.replaceAll("(?:\\\\)?end\\{array\\}", "");                // end{array}（反斜杠可选）
+            s = s.replaceAll("(?:\\\\)?\\bhline\\b", "");                   // hline（反斜杠可选 + 词边界）
+            s = s.replaceAll("(?:\\\\)?text\\{([^}]*)\\}", "$1");           // text{...} 解包（反斜杠可选，门内）
             s = s.replaceAll("\\\\\\\\", "\n");                             // \\ 行分隔 → 换行
         }
         s = s.replaceAll("\\\\underline\\{([^}]*)\\}", "$1");
@@ -1275,11 +1438,11 @@ public class DocumentParserImpl implements DocumentParser {
     }
 
     /**
-     * 多行 LaTeX 数组保守门（REQ-SC-E04）：文本出现 \begin{array} 或行首 \[ 才启用跨行处理——
-     * 单行形态由上方既有正则先行解包，不受门控影响。
+     * 多行 LaTeX 数组保守门（REQ-SC-E04）：文本出现 \begin{array}（或反斜杠残缺的裸 begin{array}，
+     * 2026-12-01 诊断增量）或行首 \[ 才启用跨行处理——单行形态由上方既有正则先行解包，不受门控影响。
      */
     private static final Pattern OCR_ARRAY_BLOCK_GATE = Pattern.compile(
-            "(?m)^\\s*\\\\\\[|\\\\begin\\{array\\}");
+            "(?m)^\\s*\\\\\\[|\\\\?begin\\{array\\}");
 
     /** 标题级别：按编号深度推断（"1"→1、"2.1"→2、"2.1.1"→3，封顶 4）；中文序号 章/篇/部分→1
      *  （顶层兄弟）、节→2（章的子级）（诊断修复 E3：中文章节原先默认 2 且真标题漏判致无

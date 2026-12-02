@@ -224,9 +224,17 @@ agent:
     orphan-grace: 600
 
 fastrag:
+  parse:
+    llm-merge-boundary-enabled: true
+    # ^ 灰区续表 LLM 边界裁决全局开关（scan-chunking REQ-SC-G04，2026-12-02 增补，默认 false）：
+    #   严格续表判定失败但弱信号成立（页相邻+仅残迹+行结构近似）时边界行送 LLM 判续接
+    #   （单文件上限 4 次、temperature=0、失败保守不并不阻断）；策略级 advanced
+    #   parse.llmMergeBoundary.enabled 可按 KB 覆盖
   chunk:
     llm-review:
-      sanity-enabled: false
-      # ^ 解析产物级 LLM 合理性审查（REQ-CR-06，默认关闭）：幻觉表格/退化重复/页眉脚残留/
-      #   公章幻觉链接/孤立残段的删除与改写；策略级 chunk.llmReview.sanity.enabled 可按 KB 覆盖
+      sanity-enabled: true
+      # ^ 解析产物级 LLM 合理性审查（REQ-CR-06）：幻觉表格/退化重复/页眉脚残留/
+      #   公章幻觉链接/孤立残段的删除与改写；策略级 chunk.llmReview.sanity.enabled 可按 KB 覆盖。
+      #   2026-12-01 诊断后开启（此前默认 false）：鲜活农产品通知实证 LaTeX 残渣/幻觉表格直接入库，
+      #   预筛命中才进 LLM 队列（无命中零成本），LLM 失败硬性降级 keep 不阻断（REQ-CR-07）
       enabled: true

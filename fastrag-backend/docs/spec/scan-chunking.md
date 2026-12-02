@@ -5,8 +5,8 @@ type: spec
 id: SPEC-SCAN-CHUNKING
 status: draft
 updated: 2026-11-29
-hash: "9672632c7d24"
-summaryHash: "9672632c7d24"
+hash: "6d987382e99e"
+summaryHash: "6d987382e99e"
 ---
 
 # 扫描件分片治理（scan-chunking）— 需求规格
@@ -98,6 +98,37 @@ OCR 输出按行切分，段落被打散成行级碎片，分片质量与父子�
 - **REQ-SC-F02**：缓存日志应可判别——load 对象不存在记 INFO「缓存未命中（对象不存在）」（旁路正常态），真实故障（读失败/序列化失败等）记 WARN 带原因；store 成功记 INFO（键 + 字节数）。〔两轮 run 均无法从日志确认 store 成功，观测性缺陷〕〔快照 #18〕
 - **REQ-SC-F03**：来自扫描页 OCR 的表格分片应打低置信标记——ParseResult 增加 ocrPageNumbers 字段内存承载（parsePdf 填充扫描页集合，缓存载荷投影随行），分片后对 chunkType=table 且页码命中的分片以 extractionResult JSON 既有列（kb_chunk.extraction_result）承载标记 `{"ocrTableLowConfidence":true}`，零 DDL；不做通用垃圾行过滤、不做表格专用引擎路由（误伤真实品种名 / 挂版面感知专项）。〔幻觉治理裁决快照 #15〕
 
+### G 灰区续表裁决与采样确定性（Gray-zone Adjudication & Sampling Determinism）
+
+> 2026-12-02 增补（同文件两次重摄真件证据）：附件1 真续表因 OCR 表头漂移（3列 vs 2列）被严格判定拒绝
+> 而切碎；DS-OCR 跨次运行输出形态完全漂移（markdown 表 / 代码围栏 / LaTeX+HTML 三种）。跨页表合并灰区
+> 裁决蓝图参照 MinerU llm_cell_merge（确定性先行、LLM 只裁边界、保守 prompt、失败单点降级）。
+
+- **REQ-SC-G01**：灰区续表对探测——mergeCrossPageTables 严格判定（REQ-CT-05 四条件）失败后，相邻
+  TABLE 对满足页相邻（续表起始页 = 前表末页 + 1）、两表间仅页码残迹节点（≤2 个，REQ-CT-09 同源判定）、
+  行结构近似（表头列数差 ≤1 且前表末数据行与续表首数据行单元格数一致）时构成灰区续表对，进入 LLM 边界
+  裁决；弱信号不满足维持保守不并。〔证据：真件附件1 表头漂移形态；DocumentParserImpl
+  mergeCrossPageTables/isContinuationTable/isPageResidueNode ‹CERTAIN›〕
+- **REQ-SC-G02**：LLM 边界裁决——灰区对送 llmModel 回退链（策略级 → kb.llmModel → kb.graphLlmModel，
+  须 online，REQ-CR-06 同构），输入前表末数据行 + 续表首数据行 + 各自表头，输出单值 0/1（1=下页首行
+  续接上页末行，应合并）；temperature=0、JSON 校验、校验失败自纠重试一次后放弃、超时 20s；prompt 保守
+  纪律（依据不足返回 0、仅使用输入信息、防注入）。〔蓝图：MinerU llm_cell_merge（temp 0.1 → 0 收紧）〕
+- **REQ-SC-G03**：裁决合并与降级——裁决=1 时删除续表表头行、数据行并入前表、前表 pageEnd 延续（表头
+  取前表，列按续表数据行对齐补空）；裁决=0 / 失败 / 超时 / 坏 JSON / 超上限 → 保守不并（现状），不置
+  错误不阻断（REQ-SC-A02 降级伞）；单文件灰区裁决上限 4 次，超限后灰区对直接保守不并。
+- **REQ-SC-G04**：开关与载荷——策略级 advanced parse.llmMergeBoundary.enabled（默认 false）+ yml
+  fastrag.parse.llm-merge-boundary-enabled（默认 false，强制）双层开关（REQ-CR-06 同构）；LLM 不可用
+  静默降级；灰区合并改变解析产物，载荷版本随批升 v7（REQ-SC-D10 纪律，与 chunk-management REQ-CR-09~12
+  同批）。
+- **REQ-SC-H01**：采样确定性——OcrService 对 Chat Completions 请求固定 temperature=0（DeepSeek-OCR
+  任务式 prompt 与通用 VL 指令式 prompt 两条路径通用），消除采样随机性导致的输出形态漂移；模型不支持
+  该参数时由服务端忽略，无害。〔证据：OcrService.java 请求体未含 temperature（默认 temp=1）；同字节
+  文件两次重摄 OCR 输出形态完全不同 ‹CERTAIN›〕
+- **REQ-SC-H02**：强化引擎槽位（排查结论登记）——OcrService 推理参数面仅暴露 engine 槽位
+  （ai.ocr.engines.{code}.url/key/model），DS-OCR 为任务式模型不接受定制 prompt（HF #89，源码注释
+  已实证），无模式/DPI/区域裁剪参数面；「强化重试」落地形态 = 配置层挂高质量引擎变体（LA-03
+  alternateOcrEngine 既有语义不变），不新增代码；采样/DPI 类引擎级调优登记为引擎侧债务。
+
 ## 约束 {#constraints}
 
 - **缓存介质（已裁决）**：MinIO 对象存储——零 DDL 不触 schema 双处同步红线，对齐 uploads/images/segments 既有对象模式；MySQL 新表（DDL 成本 + MB 级 JSON 行体不友好）与本地盘（多实例不一致）不采。可观测面由 REQ-SC-D09 钉住。〔快照 #9〕
@@ -143,6 +174,13 @@ OCR 输出按行切分，段落被打散成行级碎片，分片质量与父子�
 - [ ] HITL 人工项：真实扫描件端到端——双重入库消除观感抽检（REQ-SC-A01 真件验证）
 - [ ] HITL 人工项：真实扫描件端到端——续行合并段落语义质量人工审阅（REQ-SC-B02 真件验证）
 - [ ] HITL 人工项：真实扫描件端到端——页眉脚剔除准确率人工抽检（REQ-SC-C01 真件验证）
+- [ ] 灰区续表对（表头漂移）LLM 裁决 1 → 合并为一表、pageRange 越过残迹延续（REQ-SC-G01、REQ-SC-G02）
+- [ ] 裁决 0/超时/坏 JSON/超上限 → 保守不并不阻断摄入（REQ-SC-G03）
+- [ ] 灰区弱信号不满足（列数差 >1 或边界行格数不一致）时不触发 LLM 调用（REQ-SC-G01）
+- [ ] llmMergeBoundary 开关关闭时灰区对维持现状不并、零 LLM 调用（REQ-SC-G04）
+- [ ] v6 及更早载荷命中按未命中回退（REQ-SC-G04 载荷 v7）
+- [ ] OcrService 请求体携带 temperature=0（DeepSeek-OCR 任务式与通用 VL 指令式两路径）（REQ-SC-H01）
+- [ ] 强化引擎排查结论登记：engine 槽位语义不变，LA-03 alternate 走配置层（REQ-SC-H02）
 
 ## 测试策略 {#testing}
 
@@ -153,3 +191,5 @@ OCR 输出按行切分，段落被打散成行级碎片，分片质量与父子�
 3. **页眉脚兜底族**：单页/双页样本剔除断言；≥2 页频次法回归。
 4. **缓存三态族**：命中（OCR/ASR 调用计数为零断言）/未命中/写失败三态；键参数矩阵（换引擎/换模型/内容替换/裁剪参数各自失效）；白名单外格式旁路；命中损坏产物回退——mock MinIO 系统边界。
 5. **HITL 人工确认**：真实扫描件端到端质量（双重入库观感、段落合并语义、页眉脚准确率）——自动化只断结构不变式，语义质量留人工审阅。
+6. **灰区裁决族**（2026-12-02 增补）：真件表头漂移样本 + mock LlmService 四态（1/0/超时/坏 JSON）+ 单文件上限 + 弱信号不触发 + 开关旁路；残迹跳过复用 REQ-CT-09 判定同源。
+7. **采样确定性族**（2026-12-02 增补）：HttpClient 捕获断言请求体 temperature=0（两 prompt 路径）。

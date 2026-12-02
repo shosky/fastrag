@@ -109,6 +109,16 @@ public class StrategyConfigResolver {
             setIfPresent(group, "tableMode", v -> parse.setTableMode(String.valueOf(v)));
             setIfPresent(group, "keyframeIntervalSeconds", v -> parse.setKeyframeIntervalSeconds(((Number) v).intValue()));
             setIfPresent(group, "keyframeHashThreshold", v -> parse.setKeyframeHashThreshold(((Number) v).doubleValue()));
+            // 灰区续表 LLM 边界裁决（REQ-SC-G04）：承载 advanced parse.llmMergeBoundary.{enabled}（嵌套组）
+            // 或 parse.llmMergeBoundaryEnabled（平铺布尔）两种形态
+            setIfPresent(group, "llmMergeBoundary", v -> {
+                if (v instanceof Map<?, ?> nested && nested.get("enabled") != null) {
+                    parse.setLlmMergeBoundaryEnabled(toBoolean(nested.get("enabled")));
+                } else {
+                    parse.setLlmMergeBoundaryEnabled(toBoolean(v));
+                }
+            });
+            setIfPresent(group, "llmMergeBoundaryEnabled", v -> parse.setLlmMergeBoundaryEnabled(toBoolean(v)));
         } else if (target instanceof ParseStrategyConfig.ChunkConfig chunk) {
             setIfPresent(group, "strategy", v -> chunk.setStrategy(String.valueOf(v)));
             setIfPresent(group, "chunkLength", v -> chunk.setChunkLength(((Number) v).intValue()));
@@ -137,6 +147,8 @@ public class StrategyConfigResolver {
         if (!(groupValue instanceof Map<?, ?> raw)) return;
         ParseStrategyConfig.LlmReview lr = new ParseStrategyConfig.LlmReview();
         setIfPresent((Map<String, Object>) raw, "enabled", v -> lr.setEnabled(toBoolean(v)));
+        setIfPresent((Map<String, Object>) raw, "sanityEnabled", v -> lr.setSanityEnabled(toBoolean(v)));
+        setIfPresent((Map<String, Object>) raw, "tableRecoverEnabled", v -> lr.setTableRecoverEnabled(toBoolean(v)));
         chunk.setLlmReview(lr);
     }
 

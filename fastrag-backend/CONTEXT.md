@@ -144,6 +144,14 @@
 
 **统一响应（ApiResponse）** — 全部控制器的返回包装；**业务错误 = HTTP 200 + body.code**，前端/调用方必须判断 body.code。分页统一 `PageResult{list,total,page,pageSize}`。
 
+**页码残迹节点（Page Residue Node）** — 页眉脚清理未接住的页码形态段落（OCR 把「—10—」读成 `_10`、跨页标记读成 `9 \quad —`、页脚读成「共16页」），无 CJK 短残迹或纯页脚计数形态；跨页续表合并对其容噪（跳过并删除，上限 2 个）。避免：垃圾节点、页脚碎片。
+
+**续表容噪（Merge Noise Tolerance）** — `mergeCrossPageTables` 越过两表之间的页码残迹节点判定续表并删除残迹的机制（2026-12-01，真件附件2 实证）；含 CJK 的真实间隔文本不视为残迹，维持保守不并。
+
+**灰区续表对（Gray-zone Continuation Pair）** — 严格续表判定（四条件）失败但弱信号成立（页相邻、两表间仅残迹、行结构近似，典型如 OCR 表头漂移 3列 vs 2列）的相邻表对；候选解法为 LLM 边界行裁决（MinerU llm_cell_merge 同型蓝图）。避免：疑似续表、边界表。
+
+**残渣表格重构（Table Residue Recovery）** — sanity review 处置态扩展：预筛命中 HTML `<table>` / LaTeX 数组残迹 / 代码围栏表样内容时，LLM 将残渣重写为规范 markdown 表（rewrite 态替代 delete/keep）；失败按既有降级链回退。
+
 ## 命名冲突与勘误（idd-onboard 检测）
 
 - **产品命名漂移（INFERRED）**：代码与根 AGENT.md 使用 FastRAG，产品展示名 AIS（见根仓 manual.md / 前端标题）——两套命名并存，后端代码内统一为 `com.fastrag.*` 包名。

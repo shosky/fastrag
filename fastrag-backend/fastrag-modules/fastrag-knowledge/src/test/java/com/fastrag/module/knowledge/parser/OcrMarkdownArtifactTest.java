@@ -323,4 +323,27 @@ class OcrMarkdownArtifactTest {
         assertTrue(out.contains("类别 & 品种 & 名称"), () -> "text 包裹应解包: " + out);
         assertTrue(out.contains("莱菔 莱苔"), () -> "text 包裹应解包: " + out);
     }
+
+    /**
+     * [2026-12-01 诊断增量] 反斜杠残缺形态（鲜活农产品通知页 12 node 15 逐字同构）：
+     * OCR 对同一张表二次发射时部分反斜杠丢失——裸 begin{array}/hline/text{...} 与带反斜杠的
+     * \\quad、\\hline 混杂。E04 保守门只认 \begin{array}（带反斜杠）→ 门未触发，脚手架
+     * 全量穿透成 PARAGRAPH（真件 chunk_12/13 垃圾片根因）。契约：门放宽接受裸 begin{array}；
+     * 门内剥离对反斜杠可选；裸 hline 须带词边界（防 headline 类英文词误伤）。
+     */
+    @Test
+    void E04_反斜杠残缺形态_array零残留() {
+        String raw = "--12----12--类别 \\quad 品种名称 \\quad 别名及常用商品名称begin{array}{|c|c|}hline "
+                + "text{滑菇} & 珍珠菇、滑子蘑 \\hline text{木耳} & 红木耳、云耳 \\hline text{竹笋} & 笋、玉兰"
+                + " \\hline end{array}附件3水果别名及常用商品名称对照表。受通知: 汽车、煤、柴、电";
+
+        String out = DocumentParserImpl.stripOcrMarkdown(raw);
+
+        assertFalse(out.contains("begin{array}"), () -> "裸 begin 残留: " + out);
+        assertFalse(out.contains("end{array}"), () -> "裸 end 残留: " + out);
+        assertFalse(out.contains("hline"), () -> "裸 hline 残留: " + out);
+        assertFalse(out.contains("text{"), () -> "裸 text 包裹残留: " + out);
+        assertTrue(out.contains("滑菇") && out.contains("珍珠菇、滑子蘑"), () -> "单元格内容应保留: " + out);
+        assertTrue(out.contains("附件3水果别名及常用商品名称对照表"), () -> "门内表外文本应保留: " + out);
+    }
 }

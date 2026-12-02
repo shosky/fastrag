@@ -1,3 +1,14 @@
+---
+name: Chunk Management
+summary: 分片管理——五族分片算法、父子装配、分片 CRUD 与三库同步、表格整片阈值、跨页续表合并与容噪、LLM 合理性审查与残渣表格重构。
+type: spec
+id: SPEC-CHUNK-MANAGEMENT
+status: draft
+updated: 2026-12-02
+hash: "30d7f393374e"
+summaryHash: "30d7f393374e"
+---
+
 # 分片管理（chunk-management）— 需求规格
 
 ## 1. 特性与范围 {#scope}
@@ -158,6 +169,38 @@ SanityReviewServiceImplTest LLM调用异常用例 ‹CERTAIN›〕
 v3 及更早条目命中按未命中回退。〔证据：ParseArtifactCacheImpl.PAYLOAD_VERSION=4 版本史 +
 ParseArtifactCacheTest v4 断言 ‹CERTAIN›〕
 
+### 4.11 表格分片治理与残渣重构（2026-12-02 增补）
+
+> 动因（鲜活农产品通知两次重摄真件证据）：① structuralChunk 的 overlap 尾部播种对 TABLE 片无豁免，
+> 相邻分片边界系统性重复（表尾行进邻片、正文尾进表格片、附件标题双写，6/6 边界逐字复现）；② 跨页续表
+> 合并被页码残迹节点打断（OCR 把页脚「—10—」读成 `_10`，附件2 断为 9-10/11-12 两段）；③ 附件3 被
+> DS-OCR 发射为 LaTeX 残迹与 HTML `<table>` 文本两种形态，无识别路径成垃圾分片。治理蓝图参照 MinerU
+> llm_cell_merge（确定性先行、LLM 只裁灰区、规则补齐只认 LLM 原始标记、单候选降级）。
+
+- **REQ-CT-08**：overlap 表格豁免——structuralChunk flush 的 overlap 尾部播种仅在文本↔文本边界延续：
+  被 flush 分片以 TABLE 结尾（表尾行不得泄入邻片）或 flush 后下一节点为 TABLE（正文尾不得进表格片）时
+  均不播种；文本↔文本边界的 overlap 行为不变（既有 REQ-D06 语义保持）。〔证据：ChunkingServiceImpl
+  flushWithOverlap seedTail 参数、ChunkBuilder.endsWithTable；TableOverlapExemptionTest 2 例
+  （真件形态 + 文本对照） ‹CERTAIN›〕
+- **REQ-CT-09**：跨页续表合并容噪——两表之间夹页码残迹节点（定义见 CONTEXT.md「页码残迹节点」：无 CJK
+  短残迹如 `_10`/`9 \quad —`，或「共16页/第3页」页脚形态）时越过残迹判定续表，命中续表判定则删除残迹并
+  合并，残迹上限连续 2 个；含 CJK 的真实间隔文本（小节标签等）不是残迹，维持保守不并；合并成功才删残迹。
+  〔证据：DocumentParserImpl isPageResidueNode/mergeInto；CrossPageTableMergeTest 新增 4 例
+  （_10 容噪/共16页容噪/CJK 标签不并/超界不并） ‹CERTAIN›〕
+- **REQ-CR-09**：残渣预筛特征扩展（第五类）——预筛新增：HTML `<table>` 片段（≥1 行 `<tr>`）；
+  LaTeX 数组残迹（含反斜杠残缺与 `l|c|c|}` 裸列spec变体）；代码围栏内表样内容（≥3 行且含多列分隔样式）。
+  〔证据：重摄真件附件3 node（2085 字 HTML+LaTeX 混杂）与围栏形态 ‹CERTAIN›〕
+- **REQ-CR-10**：残渣表格重构（rewrite 态扩展）——预筛命中第五类时 LLM 将残渣重写为规范 markdown 表：
+  输入残渣文本截断 2000 字，输出仅 markdown 表；校验（含表头分隔行、列数一致、数据行数 ≥ 输入有效行一半）
+  通过后替换节点 content 并按 REQ-CR-04 sanityNote 留痕（动作/理由/模型名）。
+- **REQ-CR-11**：重构降级链——重构失败/LLM 异常/校验不过 → 同节点命中幻觉与退化特征（REQ-CR-02①②）
+  则 delete，否则 keep 原样；不阻断摄入（REQ-CR-07 伞），保守原则不变。
+- **REQ-CR-12**：开关与成本——特性级 advanced chunk.llmReview.tableRecover.enabled（默认 false），
+  随 sanity 总开关生效；批内成本沿用 ≤10 节点/批与 MAX_CALLS 封顶（REQ-CR-05 同构）。
+- **载荷（已生效）**：REQ-CT-08/09 已随 v6 生效（REQ-SC-D10 第四次执行）。
+- **载荷（随 v7）**：残渣重构四条（REQ-CR-09~12）与灰区裁决族同批升版（REQ-SC-D10 纪律：
+  改变 ParseResult 产物的变更必须升版）。
+
 ## 5. 非功能约束（仅代码/配置可证） {#constraints}
 
 - **NFR-1（鉴权门槛）**：分片读操作要求 KB 角色 viewer+，写操作（创建/更新/删除/批量删除）要求 editor+，由 @KbAuth 切面统一判定（判定协议归 iam）。〔证据：ChunkController.java:42,51,57,63,70,77,85 ‹CERTAIN›〕
@@ -218,6 +261,12 @@ ParseArtifactCacheTest v4 断言 ‹CERTAIN›〕
 - [ ] 五页同表头续表合并为一张表（行数守恒、重复表头不重复、pageRange 覆盖全跨页范围），表头不一致/同页相邻/中间隔正文的表不误并，合并表超阈值时行组切且每片带表头（REQ-CT-05）
 - [ ] 页首/页尾带内的表格行不被页眉脚清理剥离（多页频次法与单页位置兜底），表头不被数据行顶替、表不消失（REQ-CT-06）
 - [ ] v2 及更早的载荷条目命中时按未命中回退，跨页合并后的节点 pageEnd 经缓存往返不丢（REQ-CT-07）
+- [ ] overlap 只在文本↔文本边界延续：表格尾行不泄入邻片、正文尾不进表格片、附件标题不双写，文本间 overlap 行为不变（REQ-CT-08，TableOverlapExemptionTest）
+- [ ] 两表间页码残迹节点不打断合并链：命中续表判定则删除残迹并合并（≤2 个），CJK 标签与超界残迹保守不并（REQ-CT-09，CrossPageTableMergeTest）
+- [ ] 预筛第五类（HTML 表/LaTeX 残迹/围栏表样）命中且正常节点零误伤（REQ-CR-09）
+- [ ] 残渣重构成功替换节点内容并留痕 sanityNote；重构失败按降级链（退化特征命中 delete、否则 keep）、不阻断摄入（REQ-CR-10、REQ-CR-11）
+- [ ] tableRecover 开关关闭时第五类残渣走既有 keep/delete、零重构调用（REQ-CR-12）
+- [ ] v6 及更早载荷命中按未命中回退（REQ-SC-D10 v7 执行）
 
 ## 7. 测试策略 {#testing}
 
@@ -228,3 +277,4 @@ ParseArtifactCacheTest v4 断言 ‹CERTAIN›〕
 3. **三库一致性**（ChunkService，mock Milvus/Embedding/GraphStore/MessagePublisher——均为真缝/系统边界）：删除级联三分区清理、编辑重嵌入删旧插新、索引位移的图谱改名、向量失败降级记账。**现状无测试，为最大缺口**（ChunkServiceImpl 无对应测试类）。
 4. **重切编排**（FileServiceImpl.reChunkFile + reconcileManualChunks）：manual 保留、向量选择性删除、对账重排、状态守卫——现状无测试，缺口。
 5. **HITL 人工确认**：父分片聚合层级的产品语义（H1/H2/H3 截断观感）、纯表格文档判定的字符阈值（100/1000，ChunkingServiceImpl.java:983-987）是否符合真实 Excel 解析样本。
+6. **表格治理族**（2026-12-02 增补）：TableOverlapExemptionTest（真件形态相邻分片边界唯一性 + 文本 overlap 对照）、CrossPageTableMergeTest 容噪 4 例、SanityReviewServiceImplTest 第五类预筛与 rewrite 降级链、ParseArtifactCacheTest v7 门禁；灰区 LLM 裁决族归 scan-chunking（REQ-SC-G01~G04）。

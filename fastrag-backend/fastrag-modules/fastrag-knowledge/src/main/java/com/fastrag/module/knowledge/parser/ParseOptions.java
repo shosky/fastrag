@@ -14,7 +14,7 @@ import java.util.Map;
  * 由 IngestionConsumer 构造后传入 {@link DocumentParser#parse}。
  */
 @Data
-@Builder
+@Builder(toBuilder = true)
 public class ParseOptions {
     /** OCR 引擎代码（deepseek / paddle），null=系统默认引擎 */
     private String ocrEngine;
@@ -32,4 +32,11 @@ public class ParseOptions {
     private Map<String, double[]> timeRanges;
     /** 原文件名（timeRanges 按文件名匹配时使用） */
     private String fileName;
+    /**
+     * 灰区续表 LLM 边界裁决器（scan-chunking REQ-SC-G02，2026-12-02 增补）——瞬时注入，
+     * 由 IngestionConsumer 按 BoundaryMergeJudge.enabled(strategyId) 接线；非缓存键成分
+     * （ParseArtifactCacheImpl.canonicalOptions 显式八字段不含本字段，null 与空对象同键）。
+     */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private transient BoundaryAdvisor boundaryAdvisor;
 }

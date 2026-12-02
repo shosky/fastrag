@@ -1154,7 +1154,8 @@ public class ChunkingServiceImpl implements ChunkingService {
             if (node.getType() == DocNode.NodeType.HEADING) {
                 // 先保存当前 chunk（纯标题 current 不 flush，等待正文合并）
                 if (current.length() > 0 && current.hasBodyContent()) {
-                    result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
+                    result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++,
+                            effectiveOverlap, !current.endsWithTable()));
                 }
                 // 连续标题（如 PPT 空标题页）：前一个 pending 标题先入 chunk，避免被新标题覆盖丢失
                 if (pendingHeading != null) {
@@ -1190,9 +1191,12 @@ public class ChunkingServiceImpl implements ChunkingService {
                 int plainLen = markdownSerializer.plainTextLength(serialized);
 
                 // 仅当 current 已含正文时才 flush；excel_row 模式下每个切片 TABLE 强制独占分片
-                //（ADR-0012 一节点一分片，小切片不得被 chunkLength 合并）；其余模式超长才 flush
+                //（ADR-0012 一节点一分片，小切片不得被 chunkLength 合并）；其余模式超长才 flush。
+                // overlap 表格豁免：下一节点是 TABLE（正文尾不进表格片）或 current 以 TABLE 结尾
+                //（表尾行不进邻片）时均不播种——overlap 只在文本↔文本边界延续
                 if (current.hasBodyContent() && (excelRowMode || current.length() + plainLen > chunkLength)) {
-                    result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
+                    result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap,
+                            !current.endsWithTable() && node.getType() != DocNode.NodeType.TABLE));
                 }
                 current.append(serialized, node.getPageNumber(), node.getPageEnd(), node);
             } else {
@@ -1204,7 +1208,8 @@ public class ChunkingServiceImpl implements ChunkingService {
                 for (String sentence : sentences) {
                     if (sentence.trim().isEmpty()) continue;
                     if (current.hasBodyContent() && current.length() + sentence.length() > chunkLength) {
-                        result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
+                        result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++,
+                                effectiveOverlap, !current.endsWithTable()));
                     }
                     current.appendInline(sentence, node.getPageNumber(), node.getPageEnd());
                 }
@@ -1220,7 +1225,7 @@ public class ChunkingServiceImpl implements ChunkingService {
             pendingHeadingPage = null;
         }
         if (current.length() > 0) {
-            result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap));
+            result.add(flushWithOverlap(current, currentTitle, headingStack, chunkIndex++, effectiveOverlap, false));
         }
 
         // Atomic Unit 超长拆分——excel_row 模式豁免：切片尺寸由 4800 硬上限定义，
@@ -1238,13 +1243,18 @@ public class ChunkingServiceImpl implements ChunkingService {
     /**
      * 保存当前 chunk，并将 chunk 内容尾部 overlap 字符保留给下一个 chunk（与规则路径行为一致）。
      *
+     * <p>overlap 表格豁免（2026-12-01 诊断增量，鲜活农产品通知真件实证）：表格行不经 overlap
+     * 泄入相邻分片——相邻 chunk 边界系统性重复（表尾行进邻片、正文尾进表格片、附件标题双写）。
+     * 播种条件由调用方以 seedTail 给出，只允许文本↔文本边界延续 overlap。</p>
+     *
+     * @param seedTail true 时播种尾部 overlap（仅纯文本结尾的分片；TABLE 结尾或下一节点为 TABLE 时 false）
      * @return 构建完成的 chunk
      */
     private ChunkData flushWithOverlap(ChunkBuilder current, String title, List<String> headingStack,
-                                       int chunkIndex, int overlap) {
+                                       int chunkIndex, int overlap, boolean seedTail) {
         ChunkData chunk = current.build(title, headingStack, chunkIndex);
         String content = chunk.getContent();
-        String tail = (overlap > 0 && content != null && content.length() > overlap)
+        String tail = (seedTail && overlap > 0 && content != null && content.length() > overlap)
                 ? content.substring(content.length() - overlap)
                 : "";
         current.reset(tail);
@@ -1661,6 +1671,8 @@ public class ChunkingServiceImpl implements ChunkingService {
         private final boolean headingPathEnabled;
         /** 是否已追加正文内容（连续标题场景下，纯标题 current 不应被 flush） */
         private boolean hasBodyContent = false;
+        /** 分片当前尾部是否为 TABLE 原子单元（overlap 表格豁免依据：表尾行不得经 overlap 泄入邻片） */
+        private boolean endsWithTable = false;
 
         ChunkBuilder(boolean titlePrefixEnabled, boolean headingPathEnabled) {
             this.titlePrefixEnabled = titlePrefixEnabled;
@@ -1689,6 +1701,7 @@ public class ChunkingServiceImpl implements ChunkingService {
             }
             content.append(text);
             updatePage(nodePage, nodePage);
+            endsWithTable = false;
         }
 
         /** 是否已包含正文内容 */
@@ -1700,15 +1713,25 @@ public class ChunkingServiceImpl implements ChunkingService {
         public void append(String serialized, Integer nodePage, Integer nodePageEnd, DocNode node) {
             append(serialized, nodePage, nodePageEnd);
             switch (node.getType()) {
-                case TABLE -> typeHint = "table";
-                case CODE_BLOCK -> typeHint = "code";
+                case TABLE -> {
+                    typeHint = "table";
+                    endsWithTable = true;
+                }
+                case CODE_BLOCK -> {
+                    typeHint = "code";
+                    endsWithTable = false;
+                }
                 case IMAGE -> {
                     typeHint = "image";
+                    endsWithTable = false;
                     if (node.getImageKey() != null) {
                         imageKeys.add(node.getImageKey());
                     }
                 }
-                default -> { /* 其他类型不改变 chunkType */ }
+                default -> {
+                    /* 其他类型不改变 chunkType */
+                    endsWithTable = false;
+                }
             }
         }
 
@@ -1729,6 +1752,7 @@ public class ChunkingServiceImpl implements ChunkingService {
                 typeHint = "text";
             }
             hasBodyContent = true;
+            endsWithTable = false;
         }
 
         /** 重置构建器（overlap 尾部延续）。tail 仅为上一切片的残尾，不算正文，防止被单独 flush */
@@ -1741,6 +1765,12 @@ public class ChunkingServiceImpl implements ChunkingService {
             imageKeys.clear();
             typeHint = "text";
             hasBodyContent = false;
+            endsWithTable = false;
+        }
+
+        /** 分片当前尾部是否为 TABLE 原子单元（flush 时决定是否播种 overlap 尾巴） */
+        public boolean endsWithTable() {
+            return endsWithTable;
         }
 
         public int length() {

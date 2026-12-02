@@ -143,7 +143,7 @@ class IngestionScanChunkingPipelineTest {
                 mock(QaGenerationService.class),
                 onlyOfficeProvider,
                 mock(com.fastrag.module.knowledge.parser.PageAnchorEnricher.class),
-                cache, null);
+                cache, null, null);
     }
 
     private Map<String, Object> ingestionMessage() {

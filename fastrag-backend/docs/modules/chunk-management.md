@@ -9,8 +9,8 @@ updated: 2026-11-17
 satisfies: [REQ-A01, REQ-A02, REQ-A03, REQ-A04, REQ-A05, REQ-B01, REQ-B02, REQ-B03, REQ-B04, REQ-B05, REQ-B06, REQ-C01, REQ-C02, REQ-C03, REQ-C04, REQ-D01, REQ-D02, REQ-D03, REQ-D04, REQ-D05, REQ-D06, REQ-D07, REQ-D08, REQ-D09, REQ-D10, REQ-E01, REQ-E02, REQ-E03, REQ-E04, REQ-E05, REQ-F01, REQ-F02, REQ-F03, REQ-F04, REQ-F05, REQ-F06, REQ-G01, REQ-G02, REQ-G03, REQ-G04, REQ-G05]  # 世代 spec 未受管，REQ id 由 spec 层声明；逐条映射见追溯节
 decisions: []  # 核心裁决 ADR-0001（绑定-重切一致）与图谱存储唯一实现的原重构版 adr 文件缺失（design 文档 §6 载要点）；重建 adr 后回填
 declares: []  # ChunkController 7 端点等 HTTP 形态归 docs/interfaces.md；本模块暂无新增外部错误码（contract 阶段补充）
-hash: "9128a40d7917"
-summaryHash: "9128a40d7917"
+hash: "e2a23cc71766"
+summaryHash: "e2a23cc71766"
 ---
 
 # 分片管理（chunk-management）— 模块设计
@@ -328,6 +328,17 @@ batchDelete: 跨库/不存在 id 静默过滤；父级联；不做索引重排�
   × structuralChunk 生产路径 + 规则纯文本路径 forceSplit 控制组 + 正常句界护栏）；
   RED（3 样本各单片 15000/12060/12074 字）→ GREEN（30/24/24 片，全部 ≤ chunkLength×2）。
   knowledge 全量 334→339 零回归；TableKeepWholeTest 9 例绿，表格分支与 excel_row 豁免零变更。
+- **诊断增量（2026-12-01，/idd-diagnose 真件重摄证据）**：REQ-CT-08 overlap 表格豁免——structuralChunk
+  flushWithOverlap 对 TABLE 片无豁免致相邻分片边界系统性重复（真件 6/6 边界逐字复现），修为
+  seedTail 仅在文本↔文本边界播种（ChunkBuilder.endsWithTable + 四调用点裁剪）；REQ-CT-09 跨页续表
+  合并容噪——页码残迹节点（_10 / 9 \quad — / 共16页）打断合并链，越过+删除（上限 2）。载荷 v6
+  （REQ-SC-D10 第四次执行）。测试 TableOverlapExemptionTest 2 例 + CrossPageTableMergeTest 容噪 4 例。
+- **表格分片治理与残渣重构（2026-12-02 增补，REQ-CR-09~12，用户「idd完整走完」链授权）**：
+  sanity review 预筛新增第五类（HTML 表/LaTeX 数组残迹/围栏表样，REQ-CR-09）；tableRecover 开启时
+  批审后仍存续的第五类 PARAGRAPH 逐节点专项重构为规范 markdown 表（输入截断 2000、校验列数/行数，
+  REQ-CR-10）；失败降级链 REQ-CR-11（退化/公章特征命中 delete 否则 keep）；开关 advanced
+  chunk.llmReview.tableRecoverEnabled 默认 false 随 sanity 总开关（REQ-CR-12）。载荷 v7
+  （REQ-SC-D10 第五次执行，与 scan-chunking 灰区裁决同批）。
 - **测试缺口（现状记录）**：ChunkServiceImpl（三库一致）、StorageServiceImpl、ChunkReviewServiceImpl 无测试类——世代文档 §7 自认「最大缺口」；
   chunking 域现有 7 测试类 53 例全绿（2026-11-29 REQ-CT 增补与超长硬切兜底诊断后，含 TableKeepWholeTest 9 例、OversizeTextHardSplitTest 5 例），缺口补齐走 /idd-tdd。
 
@@ -366,6 +377,11 @@ SyncStep 收敛 try-warn 样板。
 - 载荷升 v4（审查后产物语义，REQ-SC-D10 第二次执行）→ REQ-CR-08
 - 表格行豁免页眉脚清理（DocumentParserImpl 三路径，宿主增量指针）→ REQ-CT-06
 - 载荷升 v3（ParseArtifactCacheImpl.PAYLOAD_VERSION，pageEnd 投影）→ REQ-CT-07
+- overlap 表格豁免（flushWithOverlap seedTail 文本↔文本）→ REQ-CT-08
+- 跨页续表合并容噪（isPageResidueNode/mergeInto，残迹上限 2）→ REQ-CT-09
+- 预筛第五类与残渣表格重构（isResidueTableCandidate/recoveryPrompt/isValidRecoveredTable）→ REQ-CR-09、REQ-CR-10
+- 重构降级链与 tableRecover 开关 → REQ-CR-11、REQ-CR-12
+- 载荷升 v6/v7（REQ-SC-D10 第四/五次执行）→ REQ-SC-D10（scan-chunking）
 - StorageService（落库/向量化）与缝 3（embedding 模型路由）→ REQ-G01、REQ-G05
 - ChunkService（list/getById/getCount）→ REQ-A01~REQ-A05
 - ChunkService（create/delete/batchDelete）→ REQ-B01~REQ-B06
@@ -406,6 +422,12 @@ SyncStep 收敛 try-warn 样板。
   description: tableMode=ignore 行为测试——表格跳过与纯表格文档豁免边界
 - path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/TableKeepWholeTest.java
   description: 表格整片阈值测试（9 例）——4999/5000/5001 三档边界/显式配置覆盖/excel_row 豁免不触达/parent_child 自动生效/20000 护栏强制切/CODE 与公式零变更/行组守恒
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/TableOverlapExemptionTest.java
+  description: overlap 表格豁免测试（2 例，REQ-CT-08）——真件形态相邻分片边界唯一性 + 文本 overlap 对照
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/parser/CrossPageTableMergeTest.java
+  description: 跨页续表合并测试（11 例，REQ-CT-05/06/09）——五页链式/表头不一致不并/同页不并/表格行豁免/容噪 4 例
+- path: fastrag-modules/fastrag-knowledge/src/test/java/com/fastrag/module/knowledge/chunking/SanityReviewServiceImplTest.java
+  description: sanity review 测试（14 例）——预筛四类+第五类残渣、处置三态、双层开关、失败降级、重构成功/降级链/开关/封顶
 ```
 
 - RechunkOrchestrator 两处实现宿主 `FileServiceImpl` / `IngestionConsumer` 已由 modules/parse-strategy.md#code 与 file-ingestion 链登记，本模块以接口节 `Implemented by:` 指针持有、不重复认领（DUP004）。

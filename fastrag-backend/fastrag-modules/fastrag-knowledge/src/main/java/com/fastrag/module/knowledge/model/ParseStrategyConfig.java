@@ -34,6 +34,13 @@ public class ParseStrategyConfig {
         private Integer keyframeIntervalSeconds;
         /** 关键帧 pHash 哈希阈值 */
         private Double keyframeHashThreshold;
+        /**
+         * 灰区续表 LLM 边界裁决开关（scan-chunking REQ-SC-G04，2026-12-02 增补，默认关闭）：
+         * 严格续表判定失败但弱信号成立（页相邻+仅残迹+行结构近似）时，边界行送 LLM 判定续接
+         * （MinerU llm_cell_merge 同型蓝图）。与 yml 全局 fastrag.parse.llm-merge-boundary-enabled
+         * 构成双层开关；关闭时灰区对维持保守不并、零 LLM 调用。
+         */
+        private boolean llmMergeBoundaryEnabled = false;
     }
 
     /** 分片配置组 */
@@ -96,6 +103,12 @@ public class ParseStrategyConfig {
          * 公章幻觉链接/孤立残段的删除与改写，留痕 sanityNote）。与边界审查 enabled 相互独立。
          */
         private boolean sanityEnabled = false;
+        /**
+         * 残渣表格重构开关（chunk-management REQ-CR-12，2026-12-02 增补，默认关闭）：
+         * 预筛第五类（HTML 表/LaTeX 数组残迹/围栏表样）命中时 LLM 将残渣重写为规范 markdown 表
+         * （rewrite 态扩展）。随 sanity 总开关生效——sanity 关闭时本开关不生效。
+         */
+        private boolean tableRecoverEnabled = false;
     }
 
     /**

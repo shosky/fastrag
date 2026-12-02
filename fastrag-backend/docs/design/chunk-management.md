@@ -316,6 +316,17 @@ structuralChunk excelRowMode 增量（全链见 modules/parse-strategy.md 与 ad
 | RechunkOrchestrator | REQ-F06（2026-09-24 review 补锚：AI 分片应用落库对既有 auto 分片采用同款「删 auto 留 manual」替换口径（用户确认边界为唯一事实源）） |
 | ChunkLifecycleModule（三库同步+增量图谱触发） | REQ-G03（2026-09-24 review 补锚：索引位移致 auto 分片 id 变化时图谱 chunk 节点 id 同步改名（防 MENTIONS 悬空），向量按新 id 重嵌入重插） |
 | ChunkLifecycleModule（三库同步+增量图谱触发） | REQ-G04（2026-09-24 review 补锚：新增分片（graphIndexed 未提取）在文件图谱开关开启时自动触发增量图谱构建补齐） |
+| ChunkAlgorithmModule（overlap 表格豁免） | REQ-CT-08（2026-12-02 增补：flush 播种仅在文本↔文本边界延续，TableOverlapExemptionTest 钉边界唯一性） |
+| 解析域跨特性（DocumentParserImpl.mergeCrossPageTables 容噪，宿主 scan-chunking） | REQ-CT-09（2026-12-02 增补：页码残迹节点越过+删除，CrossPageTableMergeTest 4 例） |
+| ChunkReviewService/审查层（残渣表格重构） | REQ-CR-09~CR-12（2026-12-02 增补：预筛第五类 + rewrite 态扩展 + 降级链 + tableRecover 开关） |
+| 解析域跨特性（灰区 LLM 边界裁决，宿主 scan-chunking） | REQ-SC-G01~G04（2026-12-02 增补：确定性先行、LLM 只裁边界行、规则只认 LLM 原始标记、单文件上限 4 次） |
+
+**2026-12-02 增补设计自裁（扫描件表格质量治理）**：①灰区裁决落 parser 合并循环内联，新协作者
+BoundaryMergeJudge 构造注入 LlmService——无新 IF、无新端点、零 DDL；②残渣重构落 SanityReviewServiceImpl
+处置循环内（预筛特征函数扩展 + rewrite 分支），同一 LlmService；③两者均可逆（开关 + 降级伞），
+不满足 ADR 三条件，不立新 ADR；④载荷 v7 一次覆盖灰区合并与残渣重构两类产物变更（REQ-SC-D10 纪律）；
+⑤「规则补齐只认 LLM 原始标记」纪律（MinerU 蓝图）约束裁决后处理：规则不得把规则生成的 1 当作
+进一步合并的依据。
 
 ## 6. ADR
 
